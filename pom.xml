@@ -94,6 +94,35 @@
     <plugins>
         <plugin>
             <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-enforcer-plugin</artifactId>
+            <version>3.4.1</version>
+            <executions>
+                <execution>
+                    <id>enforce-java-21</id>
+                    <goals>
+                        <goal>enforce</goal>
+                    </goals>
+                    <configuration>
+                        <rules>
+                            <!-- The project targets Java 21, but the tests also RUN
+                                 on whatever JDK Maven itself uses. Mockito's
+                                 Byte Buddy (via Spring Boot 3.2.3) cannot mock
+                                 classes on Java 23+ — on Java 25 the whole test
+                                 run fails with "Mockito cannot mock JwtUtil".
+                                 Fail fast with a readable message instead of
+                                 that cryptic error. Use Java 21, e.g.:
+                                 export JAVA_HOME=$(/usr/libexec/java_home -v 21) -->
+                            <requireJavaVersion>
+                                <version>[21,22)</version>
+                                <message>This project needs JDK 21 to build and test. You are running ${java.version}. Install Temurin 21 (brew install --cask temurin@21) and set JAVA_HOME to it, e.g. export JAVA_HOME=$(/usr/libexec/java_home -v 21).</message>
+                            </requireJavaVersion>
+                        </rules>
+                    </configuration>
+                </execution>
+            </executions>
+        </plugin>
+        <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-compiler-plugin</artifactId>
             <configuration>
                 <annotationProcessorPaths>
