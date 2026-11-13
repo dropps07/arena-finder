@@ -5,6 +5,24 @@ spring:
 server:
   port: ${SERVER_PORT:8085}
 
+# Groq (optional, free tier): if GROQ_API_KEY is unset, the service
+# answers with the local engine only — it never fails for lack of a key.
+# GROQ_MODEL default is openai/gpt-oss-20b. llama-3.1-8b-instant was
+# retired by Groq on 2026-08-16 for free/dev tiers (404 model_not_found);
+# Groq names openai/gpt-oss-20b as its replacement.
+groq:
+  model: ${GROQ_MODEL:openai/gpt-oss-20b}
+
+# Arena Service — the AI reads real arenas through this REST API.
+arena-service:
+  url: ${ARENA_SERVICE_URL:http://localhost:8082}
+
+# Booking Service — the AI checks real slot availability and creates
+# real bookings through this REST API (CHANGES.md §13). It never
+# touches the booking database.
+booking-service:
+  url: ${BOOKING_SERVICE_URL:http://localhost:8083}
+
 logging:
   level:
     com.arenafinder: DEBUG

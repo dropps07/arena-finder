@@ -25,7 +25,10 @@ services:
     environment:
       POSTGRES_DB: auth_db
       POSTGRES_USER: auth_user
-      POSTGRES_PASSWORD: auth_pass
+      # Dev defaults only — override in .env for anything real.
+      # (The old file hardcoded these passwords with no way to change
+      # them except editing the file.)
+      POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-auth_pass_dev_only}
     ports:
       - "5433:5432"   # host:container — 5433 so it doesn't clash with a local postgres
     volumes:
@@ -42,7 +45,7 @@ services:
     environment:
       POSTGRES_DB: arena_db
       POSTGRES_USER: arena_user
-      POSTGRES_PASSWORD: arena_pass
+      POSTGRES_PASSWORD: ${ARENA_DB_PASSWORD:-arena_pass_dev_only}
     ports:
       - "5434:5432"
     volumes:
@@ -59,7 +62,7 @@ services:
     environment:
       POSTGRES_DB: booking_db
       POSTGRES_USER: booking_user
-      POSTGRES_PASSWORD: booking_pass
+      POSTGRES_PASSWORD: ${BOOKING_DB_PASSWORD:-booking_pass_dev_only}
     ports:
       - "5435:5432"
     volumes:
@@ -113,7 +116,7 @@ services:
   # ─────────────────────────────────────────────────
 
   kafka-ui:
-    image: provectuslabs/kafka-ui:latest
+    image: provectuslabs/kafka-ui:v0.7.2
     container_name: kafka-ui
     ports:
       - "8090:8080"
@@ -143,13 +146,24 @@ services:
       SERVER_PORT: 8081
       SPRING_DATASOURCE_URL: jdbc:postgresql://auth-db:5432/auth_db
       SPRING_DATASOURCE_USERNAME: auth_user
-      SPRING_DATASOURCE_PASSWORD: auth_pass
-      SPRING_PROFILES_ACTIVE: docker
-      JWT_SECRET: "your-256-bit-secret-change-this-in-production-never-hardcode"
+      SPRING_DATASOURCE_PASSWORD: ${AUTH_DB_PASSWORD:-auth_pass_dev_only}
+      # JWT_SECRET must be the SAME value for auth-service and the
+      # gateway (one signs tokens, the other verifies them). The old
+      # file set it only for auth-service — the gateway fell back to
+      # the repo's placeholder secret and would have refused to start
+      # (fail-fast) or signed with a different key.
+      # Dev default below; override with a real secret in .env.
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-before-any-real-use-0123456789}
       JWT_EXPIRATION_MS: 86400000   # 24 hours
     depends_on:
       auth-db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8081/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   arena-service:
     build:
@@ -162,11 +176,16 @@ services:
       SERVER_PORT: 8082
       SPRING_DATASOURCE_URL: jdbc:postgresql://arena-db:5432/arena_db
       SPRING_DATASOURCE_USERNAME: arena_user
-      SPRING_DATASOURCE_PASSWORD: arena_pass
-      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_PASSWORD: ${ARENA_DB_PASSWORD:-arena_pass_dev_only}
     depends_on:
       arena-db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8082/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   booking-service:
     build:
@@ -179,8 +198,7 @@ services:
       SERVER_PORT: 8083
       SPRING_DATASOURCE_URL: jdbc:postgresql://booking-db:5432/booking_db
       SPRING_DATASOURCE_USERNAME: booking_user
-      SPRING_DATASOURCE_PASSWORD: booking_pass
-      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATASOURCE_PASSWORD: ${BOOKING_DB_PASSWORD:-booking_pass_dev_only}
       ARENA_SERVICE_URL: http://arena-service:8082   # internal service-to-service URL
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
@@ -188,6 +206,12 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8083/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   notification-service:
     build:
@@ -198,11 +222,16 @@ services:
       - "8084:8084"
     environment:
       SERVER_PORT: 8084
-      SPRING_PROFILES_ACTIVE: docker
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
       kafka:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8084/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   ai-service:
     build:
@@ -213,11 +242,27 @@ services:
       - "8085:8085"
     environment:
       SERVER_PORT: 8085
-      SPRING_PROFILES_ACTIVE: docker
       ARENA_SERVICE_URL: http://arena-service:8082
-      GROQ_API_KEY: ${GROQ_API_KEY}   # loaded from .env file, never hardcoded
+      BOOKING_SERVICE_URL: http://booking-service:8083   # internal service-to-service URL (§13)
+      # Empty is fine — without a key the AI answers with its local
+      # engine. The old file used ${GROQ_API_KEY} with no default,
+      # which made Compose print a warning on every run.
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      # GROQ_MODEL was missing here entirely, so a GROQ_MODEL set in
+      # .env never reached the container and the service always used
+      # its built-in default (llama-3.1-8b-instant, retired 2026-08-16).
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
     depends_on:
-      - arena-service
+      arena-service:
+        condition: service_healthy
+      booking-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8085/actuator/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   api-gateway:
     build:
@@ -228,16 +273,40 @@ services:
       - "8080:8080"   # ← this is the ONLY port your frontend/Postman talks to
     environment:
       SERVER_PORT: 8080
-      SPRING_PROFILES_ACTIVE: docker
+      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-before-any-real-use-0123456789}
       AUTH_SERVICE_URL: http://auth-service:8081
       ARENA_SERVICE_URL: http://arena-service:8082
       BOOKING_SERVICE_URL: http://booking-service:8083
       AI_SERVICE_URL: http://ai-service:8085
     depends_on:
-      - auth-service
-      - arena-service
-      - booking-service
-      - ai-service
+      auth-service:
+        condition: service_healthy
+      arena-service:
+        condition: service_healthy
+      booking-service:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
+
+  # ─────────────────────────────────────────────────
+  #  FRONTEND — the plain HTML/CSS/JS app, served by
+  #  nginx on http://localhost:3000. It talks to the
+  #  gateway at localhost:8080 from the browser, so it
+  #  needs no backend wiring of its own.
+  #  (The old compose file did not run the frontend at
+  #  all — it was only deployable to GitHub Pages.)
+  # ─────────────────────────────────────────────────
+
+  frontend:
+    image: nginx:1.27-alpine
+    container_name: arena-frontend
+    ports:
+      - "3000:80"
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+    depends_on:
+      api-gateway:
+        condition: service_started
 
 # ─────────────────────────────────────────────────
 #  NAMED VOLUMES — data lives here between restarts
