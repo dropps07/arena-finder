@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Import real turf data (CSV) into Arena Finder as SQL seed rows.
+
+Usage:
+    python3 import_turfs.py turfs.csv [--owner-id 1] [--out turfs.sql]
+
+Input CSV header (see turfs-template.csv):
+    name,address,city,latitude,longitude,sport,open_time,close_time,
+    price_per_hour,phone,google_maps_link,surface,facilities,checked_on
+
+Rules enforced here are the same rules the arena-service enforces,
+so a row that passes here will not be rejected with a 400 on import:
+  - name: required, at most 100 characters
+  - address, city: required; city must be exactly Lucknow, Pune or
+    Bangalore (the three cities Ajey is researching; Varanasi/Mumbai
+    seed rows already exist in data.sql)
+  - latitude -90..90, longitude -180..180
+  - sport: FOOTBALL, BADMINTON or BOTH only
+  - open_time / close_time: HH:mm 24-hour, close after open
+  - price_per_hour: >= 1 (INR)
+
+Extra columns (phone, google_maps_link, surface, facilities,
+checked_on) are accepted and carried into a sidecar CSV
+(<out>.extra.csv) because the app does not store them yet -- they
+are NOT silently dropped, and they are NOT invented into the SQL.
+Invalid rows are skipped with a reason printed to stderr and listed
+in the summary; valid rows are written as INSERT ... ON CONFLICT DO
+NOTHING statements matching arena-service/src/main/resources/data.sql.
+
+No real turf data is bundled here: fill turfs-template.csv with
+turfs you have actually researched, then run this script.
+"""
+import argparse
+import csv
+import sys
+from datetime import time
+
+CITIES = {"Lucknow", "Pune", "Bangalore"}
+SPORTS = {"FOOTBALL", "BADMINTON", "BOTH"}
+REQUIRED = ["name", "address", "city", "latitude", "longitude", "sport",
+            "open_time", "close_time", "price_per_hour"]
+EXTRA = ["phone", "google_maps_link", "surface", "facilities", "checked_on"]
+
+
+def parse_hhmm(value, field):
+    try:
+        h, m = value.strip().split(":")
+        t = time(int(h), int(m))
+    except Exception:
+        raise ValueError(f"{field} must be HH:mm 24-hour, got {value!r}")
+    return t
+
+
+def validate(row, lineno):
+    errors = []
+    for f in REQUIRED:
+        if not (row.get(f) or "").strip():
+            errors.append(f"{f} is required")
+    if errors:
+        return errors
+    if len(row["name"].strip()) > 100:
+        errors.append("name must be at most 100 characters")
+    if row["city"].strip() not in CITIES:
+        errors.append(f"city must be one of {sorted(CITIES)}, got {row['city'].strip()!r}")
+    try:
+        lat = float(row["latitude"])
+        if not -90 <= lat <= 90:
+            errors.append("latitude must be -90..90")
+    except ValueError:
+        errors.append(f"latitude must be a number, got {row['latitude']!r}")
+    try:
+        lng = float(row["longitude"])
+        if not -180 <= lng <= 180:
+            errors.append("longitude must be -180..180")
+    except ValueError:
+        errors.append(f"longitude must be a number, got {row['longitude']!r}")
+    if row["sport"].strip().upper() not in SPORTS:
+        errors.append(f"sport must be FOOTBALL, BADMINTON or BOTH, got {row['sport'].strip()!r}")
+    try:
+        price = float(row["price_per_hour"])
+        if price < 1:
+            errors.append("price_per_hour must be at least 1")
+    except ValueError:
+        errors.append(f"price_per_hour must be a number, got {row['price_per_hour']!r}")
+    try:
+        open_t = parse_hhmm(row["open_time"], "open_time")
+        close_t = parse_hhmm(row["close_time"], "close_time")
+        if close_t <= open_t:
+            errors.append("close_time must be after open_time")
+    except ValueError as e:
+        errors.append(str(e))
+    return errors
+
+
+def sql_escape(s):
+    return s.strip().replace("'", "''")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("csv_file")
+    ap.add_argument("--owner-id", type=int, default=1,
+                    help="owner_id for the imported arenas (default 1)")
+    ap.add_argument("--out", default="turfs.sql")
+    args = ap.parse_args()
+
+    valid, skipped = [], []
+    extra_rows = []
+    with open(args.csv_file, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        missing = [c for c in REQUIRED if c not in (reader.fieldnames or [])]
+        if missing:
+            print(f"ERROR: missing required columns: {', '.join(missing)}", file=sys.stderr)
+            return 2
+        for lineno, row in enumerate(reader, start=2):
+            if not any((v or "").strip() for v in row.values()):
+                continue
+            errors = validate(row, lineno)
+            if errors:
+                skipped.append((lineno, row.get("name", ""), "; ".join(errors)))
+                continue
+            valid.append(row)
+            extra_rows.append({c: (row.get(c) or "").strip() for c in
+                               ["name", "city"] + EXTRA})
+
+    with open(args.out, "w", encoding="utf-8") as out:
+        out.write("-- Generated by tools/turf-importer/import_turfs.py from "
+                  f"{args.csv_file}\n-- {len(valid)} valid row(s). "
+                  "Append to arena-service/src/main/resources/data.sql\n"
+                  "-- (or run against the arena DB) -- then restart arena-service.\n\n")
+        for row in valid:
+            out.write(
+                "INSERT INTO arenas (name, address, city, latitude, longitude, "
+                "sport, open_time, close_time, price_per_hour, owner_id)\n"
+                f"VALUES ('{sql_escape(row['name'])}', '{sql_escape(row['address'])}', "
+                f"'{row['city'].strip()}', {float(row['latitude'])}, "
+                f"{float(row['longitude'])}, '{row['sport'].strip().upper()}', "
+                f"'{row['open_time'].strip()}', '{row['close_time'].strip()}', "
+                f"{float(row['price_per_hour'])}, {args.owner_id}) "
+                "ON CONFLICT DO NOTHING;\n\n")
+
+    extra_path = args.out + ".extra.csv"
+    with open(extra_path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["name", "city"] + EXTRA)
+        w.writeheader()
+        w.writerows(extra_rows)
+
+    print(f"OK: {len(valid)} valid, {len(skipped)} skipped -> {args.out}")
+    print(f"Extra fields (phone, maps link, surface, facilities, checked_on) "
+          f"saved, not yet stored by the app -> {extra_path}")
+    for lineno, name, reason in skipped:
+        print(f"  line {lineno} ({name!r}): {reason}", file=sys.stderr)
+    return 0 if not skipped else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
