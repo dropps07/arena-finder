@@ -18,41 +18,58 @@
     <div class="glow-bg-1"></div>
     <div class="glow-bg-2"></div>
 
-    <!-- Header Navigation -->
+    <!-- Header Navigation — District-style sticky white bar -->
     <header class="navbar">
         <div class="logo">
             <span class="logo-icon"><i class="fa-solid fa-circle-nodes"></i></span>
             <span class="logo-text">ARENA<span>FINDER</span></span>
         </div>
+        <button class="location-pill" id="location-pill" type="button" title="Change city">
+            <span class="location-pill-icon"><i class="fa-solid fa-location-dot"></i></span>
+            <span class="location-pill-text">
+                <span class="location-pill-city" id="location-city">Lucknow</span>
+                <span class="location-pill-sub">India</span>
+            </span>
+            <span class="location-pill-chevron"><i class="fa-solid fa-chevron-down"></i></span>
+        </button>
         <nav class="nav-links">
             <a href="#" class="nav-link active" data-target="home-section"><i class="fa-solid fa-compass"></i> Discover</a>
             <a href="#" class="nav-link" data-target="ai-section"><i class="fa-solid fa-wand-magic-sparkles"></i> AI Assistant</a>
             <a href="#" class="nav-link" id="nav-bookings" data-target="bookings-section"><i class="fa-solid fa-calendar-check"></i> My Bookings</a>
         </nav>
-        <div class="auth-buttons" id="auth-header-container">
-            <button class="btn btn-outline" id="btn-login-open"><i class="fa-solid fa-arrow-right-to-bracket"></i> Login</button>
-            <button class="btn btn-primary" id="btn-register-open"><i class="fa-solid fa-user-plus"></i> Sign Up</button>
+        <div class="header-actions">
+            <button class="header-search-btn" id="btn-header-search" type="button" title="Search venues" aria-label="Search venues">
+                <i class="fa-solid fa-magnifying-glass"></i>
+            </button>
+            <div class="auth-buttons" id="auth-header-container">
+                <button class="btn btn-outline" id="btn-login-open"><i class="fa-solid fa-arrow-right-to-bracket"></i> Login</button>
+                <button class="btn btn-primary" id="btn-register-open"><i class="fa-solid fa-user-plus"></i> Sign Up</button>
+            </div>
         </div>
     </header>
 
     <!-- Main Container -->
     <main class="main-content">
 
-        <!-- Discover / Home Section -->
-        <section id="home-section" class="app-section active">
-            <!-- Hero Block -->
-            <div class="hero-block">
-                <div class="badge-pill">🔥 Intelligent Arena Search</div>
-                <h1>Find & Book Your Next Arena. <br><span class="gradient-text">Instantly.</span></h1>
-                <p>Discover top-tier sports venues powered by AI-driven matchmaking and instant slot bookings.</p>
-            </div>
+        <!-- Shown when the gateway/backend cannot be reached. The old
+             frontend silently showed fake data instead of this. -->
+        <div class="backend-banner" id="backend-banner" hidden></div>
 
-            <!-- Interactive Search Card -->
-            <div class="search-panel">
+        <!-- Discover / Home Section — District-style listing page -->
+        <section id="home-section" class="app-section active">
+            <!-- Listing title, in District form: "Football Turf Grounds
+                 in Lucknow". Set by updateListingTitle() in app.js on
+                 every search. -->
+            <h1 class="listing-title" id="listing-title">Sports Arenas</h1>
+            <p class="listing-count" id="listing-count"></p>
+
+            <!-- Search — city and sport. The header search icon and the
+                 location pill both focus the city field here. -->
+            <div class="search-panel" id="search-panel">
                 <div class="search-grid">
                     <div class="search-field">
                         <label><i class="fa-solid fa-map-location-dot"></i> City / Location</label>
-                        <input type="text" id="search-city" placeholder="e.g. Varanasi, Mumbai" value="Varanasi">
+                        <input type="text" id="search-city" placeholder="e.g. Lucknow, Pune, Bangalore" value="Lucknow">
                     </div>
                     <div class="search-field">
                         <label><i class="fa-solid fa-volleyball"></i> Sport Type</label>
@@ -60,29 +77,26 @@
                             <option value="">All Sports</option>
                             <option value="FOOTBALL">Football</option>
                             <option value="BADMINTON">Badminton</option>
-                            <option value="BASKETBALL">Basketball</option>
-                            <option value="TENNIS">Tennis</option>
-                            <option value="SWIMMING">Swimming</option>
                         </select>
-                    </div>
-                    <div class="search-field">
-                        <label><i class="fa-solid fa-sliders"></i> Radius (Km)</label>
-                        <div class="range-container">
-                            <input type="range" id="search-radius" min="1" max="50" value="10">
-                            <span id="radius-value">10 Km</span>
-                        </div>
                     </div>
                     <div class="search-action">
                         <button class="btn btn-primary btn-full" id="btn-search">
                             <i class="fa-solid fa-magnifying-glass"></i> Find Venues
                         </button>
+                        <button class="btn btn-outline btn-full" id="btn-near-me" type="button">
+                            <i class="fa-solid fa-location-crosshairs"></i> Near me
+                        </button>
                     </div>
                 </div>
             </div>
 
-            <!-- Arenas Showcase -->
-            <div class="section-header">
-                <h2>🏆 Available Arenas <span id="arenas-count-badge" class="count-badge">3</span></h2>
+            <!-- Filters row: Filters pill + quick sport chips -->
+            <div class="filters-row">
+                <button class="filter-pill" id="btn-open-filters" type="button">
+                    <i class="fa-solid fa-sliders"></i> Filters <i class="fa-solid fa-chevron-down"></i>
+                </button>
+                <!-- Shown only in Near-me mode; clears it and restores the city search. -->
+                <button class="chip" id="btn-clear-near-me" type="button" hidden>✕ Clear near me</button>
                 <div class="filters-chips">
                     <button class="chip active" data-filter="all">All</button>
                     <button class="chip" data-filter="FOOTBALL">Football</button>
@@ -94,8 +108,18 @@
                 <!-- Arena Cards will be dynamically injected here -->
                 <div class="loader-container" id="arenas-loader">
                     <div class="spinner"></div>
-                    <p>Loading premium arenas...</p>
+                    <p>Loading venues...</p>
                 </div>
+            </div>
+        </section>
+
+        <!-- Arena Detail Section (Playo-style venue page) -->
+        <section id="arena-detail-section" class="app-section">
+            <button class="btn btn-outline" id="btn-detail-back">
+                <i class="fa-solid fa-arrow-left"></i> Back to Discover
+            </button>
+            <div id="arena-detail-container">
+                <!-- Detail content is rendered by renderArenaDetail() in app.js -->
             </div>
         </section>
 
@@ -112,10 +136,12 @@
                     </div>
                     <div class="ai-suggestions">
                         <h4>💡 Quick Queries</h4>
-                        <button class="suggestion-btn" data-query="Find a football turf in Varanasi under 600 INR/hr">⚽ Football turf in Varanasi under 600 INR</button>
-                        <button class="suggestion-btn" data-query="Where can I play Badminton in Varanasi?">🏸 Badminton courts in Varanasi</button>
-                        <button class="suggestion-btn" data-query="Show me the cheapest arena in Mumbai">🌆 Cheapest arena in Mumbai</button>
-                        <button class="suggestion-btn" data-query="What is Sports Arena Mumbai open timings?">🕒 Sports Arena Mumbai hours</button>
+                        <button class="suggestion-btn" data-query="Book me the cheapest football turf in Lucknow this Saturday 6-8pm">📅 Book the cheapest football turf in Lucknow this Saturday 6–8pm</button>
+                        <button class="suggestion-btn" data-query="Same as last time">🔁 Same as last time</button>
+                        <button class="suggestion-btn" data-query="Find a football turf in Lucknow under 600 INR/hr">⚽ Football turf in Lucknow under 600 INR</button>
+                        <button class="suggestion-btn" data-query="Where can I play Badminton in Lucknow?">🏸 Badminton courts in Lucknow</button>
+                        <button class="suggestion-btn" data-query="Show me the cheapest arena in Pune">🌆 Cheapest arena in Pune</button>
+                        <button class="suggestion-btn" data-query="What is Forza Football open timings?">🕒 Forza Football hours</button>
                     </div>
                 </div>
                 <div class="ai-chatbox">
@@ -124,19 +150,19 @@
                             <span class="pulse-indicator"></span>
                             <span>AI Companion Online</span>
                         </div>
-                        <span class="chat-model-info">Llama-3-8B</span>
+                        <span class="chat-model-info">openai/gpt-oss-20b</span>
                     </div>
                     <div class="chat-messages" id="chat-messages-container">
                         <!-- Message Bubbles will be injected here -->
                         <div class="message assistant">
                             <div class="bubble">
-                                👋 Hey! I am your **Arena Finder AI Assistant**. I can recommend the best venues, check slot prices, or help you find sports activities nearby. What are you looking to play today?
+                                👋 Hey! I am your Arena Finder AI Assistant. I can recommend the best venues, check slot prices, or help you find sports activities nearby. I can also book for you when you're logged in — try: "Book me the cheapest football turf in Lucknow this Saturday 6–8pm". I remember what you asked about, so you can follow up with "cheaper ones?", "what about Pune?" or "same as last time". What are you looking to play today?
                             </div>
                             <span class="message-time">Just now</span>
                         </div>
                     </div>
                     <div class="chat-input-area">
-                        <input type="text" id="chat-input" placeholder="Ask me anything... (e.g. Find cheap football turfs in Varanasi)">
+                        <input type="text" id="chat-input" placeholder="Ask me anything... (e.g. Find cheap football turfs in Lucknow)">
                         <button class="btn btn-primary" id="btn-chat-send">
                             <i class="fa-solid fa-paper-plane"></i>
                         </button>
@@ -183,18 +209,58 @@
 
     </main>
 
+    <!-- Filter Modal — District-style "Filter by" -->
+    <div class="modal" id="filter-modal">
+        <div class="modal-content glass-panel animated">
+            <button class="modal-close" id="btn-close-filter-modal">&times;</button>
+            <div class="modal-header">
+                <h3>Filter by</h3>
+            </div>
+            <div class="modal-body">
+                <div class="filter-group">
+                    <h4>Sort By</h4>
+                    <label class="filter-option"><input type="radio" name="filter-sort" value=""> Default</label>
+                    <label class="filter-option"><input type="radio" name="filter-sort" value="price-asc"> Price: Low to High</label>
+                    <label class="filter-option"><input type="radio" name="filter-sort" value="price-desc"> Price: High to Low</label>
+                    <label class="filter-option"><input type="radio" name="filter-sort" value="name-asc"> Name A–Z</label>
+                    <!-- No Distance sort: we have no user location.
+                         No Rating sort: there are no ratings. -->
+                </div>
+                <div class="filter-group">
+                    <h4>Court Type</h4>
+                    <div id="filter-court-types">
+                        <!-- Checkboxes built from the surfaces actually
+                             present in the loaded arenas. -->
+                    </div>
+                </div>
+                <div class="filter-group">
+                    <h4>Dimension</h4>
+                    <div id="filter-dimensions">
+                        <!-- Checkboxes built from the format tags
+                             actually present in the loaded arenas'
+                             facilities (e.g. 6-a-side). -->
+                    </div>
+                </div>
+            </div>
+            <div class="filter-footer">
+                <button class="btn btn-outline" id="btn-clear-filters" type="button">Clear filters</button>
+                <button class="btn btn-primary" id="btn-apply-filters" type="button">Apply Filters</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Booking Modal -->
     <div class="modal" id="booking-modal">
         <div class="modal-content glass-panel animated">
             <button class="modal-close" id="btn-close-booking-modal">&times;</button>
             <div class="modal-header">
-                <h3 id="modal-arena-name">Champions Turf</h3>
-                <span class="sport-badge" id="modal-arena-sport">FOOTBALL</span>
+                <h3 id="modal-arena-name">—</h3>
+                <span class="sport-badge" id="modal-arena-sport">—</span>
             </div>
             <div class="modal-body">
                 <div class="arena-details-row">
-                    <span><i class="fa-solid fa-location-dot"></i> <span id="modal-arena-address">Lanka, Varanasi</span></span>
-                    <span><i class="fa-solid fa-indian-rupee-sign"></i> <span id="modal-arena-price">500</span>/hour</span>
+                    <span><i class="fa-solid fa-location-dot"></i> <span id="modal-arena-address">—</span></span>
+                    <span><i class="fa-solid fa-indian-rupee-sign"></i> <span id="modal-arena-price">—</span>/hour</span>
                 </div>
                 
                 <form id="booking-form" class="modal-form">
@@ -253,12 +319,13 @@
                 <form id="login-form" class="modal-form">
                     <div class="form-group">
                         <label for="login-email">Email Address</label>
-                        <input type="email" id="login-email" placeholder="you@example.com" required value="user@arenafinder.com">
+                        <input type="email" id="login-email" placeholder="you@example.com" required value="player@arena.com">
                     </div>
                     <div class="form-group">
                         <label for="login-password">Password</label>
                         <input type="password" id="login-password" placeholder="••••••••" required value="password123">
                     </div>
+                    <p class="demo-hint">Demo account (seed data): player@arena.com / password123</p>
                     <button type="submit" class="btn btn-primary btn-full">
                         <i class="fa-solid fa-arrow-right-to-bracket"></i> Login to Account
                     </button>
@@ -296,8 +363,8 @@
                     <div class="form-group">
                         <label for="register-role">Account Type</label>
                         <select id="register-role">
-                            <option value="ROLE_USER">Player (Book Arenas)</option>
-                            <option value="ROLE_OWNER">Owner (Host Arenas)</option>
+                            <option value="PLAYER">Player (Book Arenas)</option>
+                            <option value="ARENA_OWNER">Owner (Host Arenas)</option>
                         </select>
                     </div>
                     <button type="submit" class="btn btn-primary btn-full">

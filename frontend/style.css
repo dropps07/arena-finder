@@ -4,37 +4,40 @@
 */
 
 :root {
-    --bg-dark: #07070c;
-    --bg-surface: rgba(18, 18, 35, 0.6);
-    --bg-surface-solid: #111122;
-    --border-glass: rgba(255, 255, 255, 0.07);
-    --border-glass-focus: rgba(168, 85, 247, 0.4);
-    
-    /* Vibrant harmonized colors */
-    --primary: #9d4edd;
-    --primary-glow: rgba(157, 78, 221, 0.4);
-    --secondary: #06b6d4;
-    --secondary-glow: rgba(6, 182, 212, 0.3);
-    --accent: #f72585;
-    
-    --success: #10b981;
-    --warning: #f59e0b;
-    --danger: #ef4444;
-    
+    --bg-dark: #ffffff;
+    --bg-surface: #ffffff;
+    --bg-surface-solid: #ffffff;
+    --border-glass: #e5e7eb;
+    --border-glass-focus: #7c3aed;
+
+    /* District accents: violet-purple for search/location icons,
+       pale mint-green for the active state. */
+    --primary: #7c3aed;
+    --primary-glow: rgba(124, 58, 237, 0.12);
+    --secondary: #7c3aed;
+    --secondary-glow: rgba(124, 58, 237, 0.12);
+    --accent: #7c3aed;
+    --mint: #d9f5e3;
+    --mint-dark: #15803d;
+
+    --success: #15803d;
+    --warning: #b45309;
+    --danger: #dc2626;
+
     /* Text styles */
-    --text-primary: #f3f4f6;
-    --text-muted: #9ca3af;
-    --text-dark: #1f2937;
-    
-    /* Box Shadows */
-    --shadow-premium: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
-    --shadow-glow: 0 0 15px var(--primary-glow);
-    
+    --text-primary: #111111;
+    --text-muted: #6b7280;
+    --text-dark: #111111;
+
+    /* Box Shadows — District cards have little/no shadow. */
+    --shadow-premium: 0 1px 3px rgba(0, 0, 0, 0.06);
+    --shadow-glow: 0 0 0 rgba(0, 0, 0, 0);
+
     /* Font sizes & weights */
     --font-heading: 'Outfit', sans-serif;
     --font-body: 'Inter', sans-serif;
-    
-    --transition-smooth: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+    --transition-smooth: all 0.2s ease;
 }
 
 /* Reset and Base Styles */
@@ -58,6 +61,7 @@ body {
 
 /* Dynamic Ambient Glow Backdrops */
 .glow-bg-1, .glow-bg-2 {
+    display: none;
     position: fixed;
     width: 600px;
     height: 600px;
@@ -363,6 +367,13 @@ body {
     grid-template-columns: 2fr 1.5fr 1.5fr 1fr;
     gap: 1.5rem;
     align-items: flex-end;
+}
+
+/* The search-action cell holds Find Venues + Near me stacked. */
+.search-action {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
 }
 
 .search-field {
@@ -1187,5 +1198,989 @@ body {
     }
     .search-grid {
         grid-template-columns: 1fr;
+    }
+}
+
+/* --- Added with the frontend rewrite (SWE-intern hardening pass) --- */
+
+/* Backend-down banner: shown instead of fake data when the gateway
+   cannot be reached. */
+.backend-banner {
+    background: #3b0a0a;
+    border: 1px solid #ef4444;
+    color: #fecaca;
+    border-radius: 12px;
+    padding: 0.9rem 1.2rem;
+    margin-bottom: 1.2rem;
+    font-size: 0.95rem;
+}
+
+/* Logged-in greeting next to the Logout button in the header. */
+.user-greeting {
+    color: var(--text-primary);
+    font-size: 0.92rem;
+    margin-right: 0.6rem;
+    white-space: nowrap;
+}
+
+/* Inline error text in the arenas list / bookings table. */
+.error-message {
+    color: #fca5a5;
+    padding: 1rem;
+    grid-column: 1 / -1;
+}
+
+/* Small button variant (Cancel in the bookings table). */
+.btn-sm {
+    padding: 0.35rem 0.8rem;
+    font-size: 0.85rem;
+}
+
+/* Demo-account hint under the login form. */
+.demo-hint {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    text-align: center;
+    margin-top: 0.8rem;
+}
+
+/* Arena card image area — a gradient placeholder where the venue
+   has no photo (most turfs); a real self-hosted photo where it does
+   (5 turfs, §13 D). Never a broken image, never a stock photo. */
+.arena-img-placeholder {
+    background: linear-gradient(135deg, #1e1b4b 0%, #6d28d9 55%, #0ea5e9 100%);
+}
+
+.arena-hours {
+    font-size: 0.88rem;
+    color: var(--text-muted);
+}
+
+/* ------------------------------------------------------------------ */
+/* Arena detail page — Playo-style venue page, same dark/glass theme  */
+/* Ratings exist only where a real Google Places record provides one   */
+/* (2 of 27 turfs, §13 D) — the rating line is rendered only then,    */
+/* never invented. Photos: the hero shows the real self-hosted photo  */
+/* when photoUrl exists, else the gradient placeholder, labelled.     */
+/* ------------------------------------------------------------------ */
+
+#btn-detail-back {
+    margin-bottom: 1.5rem;
+}
+
+.arena-card-title,
+.arena-card-img {
+    cursor: pointer;
+}
+
+.detail-hero {
+    height: 260px;
+    border-radius: 20px;
+    position: relative;
+    margin-bottom: 1.5rem;
+    border: 1px solid var(--border-glass);
+}
+
+/* Real venue photo as the detail hero: same 260px box, cropped. */
+.detail-hero-photo {
+    width: 100%;
+    height: 260px;
+    object-fit: cover;
+    border-radius: 20px;
+    display: block;
+    margin-bottom: 1.5rem;
+    border: 1px solid var(--border-glass);
+}
+
+/* Rating line under the venue name ("★ 4.7 (78 reviews)") — only
+   rendered when the arena has a real Google Places rating. */
+.detail-rating {
+    font-size: 1rem;
+    font-weight: 600;
+    margin-bottom: 1rem;
+}
+
+.detail-hero-note {
+    position: absolute;
+    bottom: 1rem;
+    left: 1.2rem;
+    font-size: 0.8rem;
+    color: rgba(255, 255, 255, 0.85);
+    background: rgba(0, 0, 0, 0.35);
+    padding: 0.35rem 0.8rem;
+    border-radius: 30px;
+}
+
+.detail-header {
+    padding: 1.8rem;
+    margin-bottom: 1.5rem;
+}
+
+.detail-title {
+    font-family: var(--font-heading);
+    font-size: 2rem;
+    font-weight: 800;
+    margin-bottom: 0.4rem;
+}
+
+.detail-area {
+    color: var(--text-muted);
+    margin-bottom: 1.2rem;
+}
+
+.detail-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+/* The .sport-badge is position:absolute for cards; in the detail
+   header it sits in the flow. */
+.detail-sport-badge {
+    position: static;
+}
+
+.detail-body {
+    display: flex;
+    flex-direction: column;
+    gap: 1.2rem;
+}
+
+.detail-row {
+    display: flex;
+    gap: 1.5rem;
+    align-items: flex-start;
+    padding: 1.4rem 1.8rem;
+}
+
+.detail-label {
+    font-family: var(--font-heading);
+    font-weight: 700;
+    min-width: 110px;
+    color: var(--text-primary);
+}
+
+.detail-value {
+    color: var(--text-muted);
+}
+
+.detail-loc-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.detail-loc-body p {
+    margin: 0;
+}
+
+.detail-maps-link,
+.detail-phone-link {
+    color: var(--secondary);
+    text-decoration: none;
+    font-size: 0.9rem;
+    width: fit-content;
+}
+
+.detail-maps-link:hover,
+.detail-phone-link:hover {
+    text-decoration: underline;
+}
+
+.detail-section {
+    padding: 1.6rem 1.8rem;
+}
+
+.detail-section-title {
+    font-family: var(--font-heading);
+    font-size: 1.2rem;
+    font-weight: 700;
+    margin-bottom: 0.8rem;
+}
+
+.detail-hint {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    margin-bottom: 0.8rem;
+}
+
+.detail-sport-chip {
+    cursor: pointer;
+}
+
+.detail-price-chart {
+    margin-top: 1rem;
+    padding: 1rem 1.2rem;
+    border: 1px solid var(--border-glass);
+    border-radius: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    background: rgba(6, 182, 212, 0.08);
+}
+
+.detail-price-label {
+    color: var(--text-muted);
+    font-size: 0.9rem;
+}
+
+.detail-price-value {
+    font-family: var(--font-heading);
+    font-weight: 800;
+    font-size: 1.15rem;
+    color: var(--secondary);
+}
+
+.detail-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+}
+
+.detail-chip {
+    padding: 0.4rem 0.9rem;
+    border-radius: 30px;
+    border: 1px solid var(--border-glass);
+    background: rgba(157, 78, 221, 0.12);
+    font-size: 0.85rem;
+    color: var(--text-primary);
+}
+
+.detail-about {
+    color: var(--text-muted);
+    margin: 0;
+}
+
+.detail-book-btn {
+    padding: 0.9rem;
+    font-size: 1rem;
+}
+
+.related-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 1rem;
+}
+
+.related-card {
+    border: 1px solid var(--border-glass);
+    border-radius: 12px;
+    padding: 1rem 1.2rem;
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.related-name {
+    font-family: var(--font-heading);
+    font-size: 1rem;
+    font-weight: 700;
+    cursor: pointer;
+    margin-bottom: 0.3rem;
+}
+
+.related-name:hover {
+    color: var(--secondary);
+}
+
+.related-info {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    margin: 0;
+}
+
+@media (max-width: 640px) {
+    .detail-hero {
+        height: 180px;
+    }
+
+    .detail-title {
+        font-size: 1.5rem;
+    }
+
+    .detail-row {
+        flex-direction: column;
+        gap: 0.4rem;
+    }
+
+    .detail-label {
+        min-width: 0;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* District-style landing (2026-11-12) — clean white listing page.   */
+/* This block overrides the old dark/glass theme for the whole app    */
+/* so the landing, detail, AI and bookings sections stay consistent. */
+/* No District branding, logos or text are copied — only the layout   */
+/* language: white, black text, light-grey borders, mint active      */
+/* state, violet-purple search/location accents.                      */
+/* ------------------------------------------------------------------ */
+
+body {
+    background-color: #ffffff;
+    color: #111111;
+}
+
+.main-content {
+    max-width: 1230px;
+    padding: 2rem 24px 3rem;
+}
+
+/* Sticky white header, ~70px, thin grey bottom border. */
+.navbar {
+    background: #ffffff;
+    border-bottom: 1px solid #e5e7eb;
+    padding: 0 24px;
+    height: 70px;
+    backdrop-filter: none;
+    gap: 1rem;
+}
+
+.logo-text {
+    color: #111111;
+}
+
+.logo-text span {
+    color: #7c3aed;
+}
+
+.logo-icon {
+    background: none;
+    -webkit-text-fill-color: #7c3aed;
+    animation: none;
+}
+
+/* Location pill: city bold, sub-line grey below. */
+.location-pill {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    padding: 0.35rem 0.8rem;
+    cursor: pointer;
+    font-family: var(--font-body);
+    text-align: left;
+}
+
+.location-pill:hover {
+    border-color: #7c3aed;
+}
+
+.location-pill-icon {
+    color: #7c3aed;
+    font-size: 1rem;
+}
+
+.location-pill-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+}
+
+.location-pill-city {
+    font-weight: 700;
+    font-size: 0.9rem;
+    color: #111111;
+}
+
+.location-pill-sub {
+    font-size: 0.75rem;
+    color: #6b7280;
+}
+
+.location-pill-chevron {
+    font-size: 0.65rem;
+    color: #6b7280;
+}
+
+/* Centre nav — active item is a pale mint-green pill. */
+.nav-link {
+    color: #374151;
+}
+
+.nav-link:hover {
+    color: #111111;
+    background: #f3f4f6;
+}
+
+.nav-link.active {
+    color: #111111;
+    background: var(--mint);
+    border: 1px solid #bbf7d0;
+    box-shadow: none;
+}
+
+.header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.header-search-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: 1px solid #e5e7eb;
+    background: #ffffff;
+    color: #7c3aed;
+    cursor: pointer;
+    font-size: 1rem;
+}
+
+.header-search-btn:hover {
+    border-color: #7c3aed;
+    background: #f5f3ff;
+}
+
+/* Buttons — District uses black pills for primary actions. */
+.btn-primary {
+    background: #111111;
+    color: #ffffff;
+    box-shadow: none;
+}
+
+.btn-primary:hover {
+    transform: none;
+    background: #000000;
+    box-shadow: none;
+}
+
+.btn-outline {
+    background: #ffffff;
+    color: #111111;
+    border: 1px solid #e5e7eb;
+}
+
+.btn-outline:hover {
+    background: #f9fafb;
+    border-color: #111111;
+}
+
+.user-greeting {
+    color: #111111;
+}
+
+/* Listing title — large, bold, left-aligned. */
+.listing-title {
+    font-family: var(--font-heading);
+    font-size: 2rem;
+    font-weight: 800;
+    color: #111111;
+    margin: 0.5rem 0 0.25rem;
+    letter-spacing: -0.5px;
+}
+
+.listing-count {
+    color: #6b7280;
+    font-size: 0.95rem;
+    margin-bottom: 1.25rem;
+}
+
+/* Search panel — compact white card, light border. */
+.search-panel {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 16px;
+    padding: 1.25rem 1.5rem;
+    box-shadow: none;
+    margin-bottom: 1.25rem;
+    backdrop-filter: none;
+}
+
+.search-grid {
+    grid-template-columns: 2fr 1.5fr 1fr;
+}
+
+.search-field label {
+    color: #374151;
+}
+
+.search-field label i {
+    color: #7c3aed;
+}
+
+.search-field input[type="text"],
+.search-field select {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    color: #111111;
+}
+
+.search-field input[type="text"]:focus,
+.search-field select:focus {
+    border-color: #7c3aed;
+    box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.12);
+}
+
+.search-field select option {
+    background-color: #ffffff;
+    color: #111111;
+}
+
+/* Filters row — white pill button + quick sport chips. */
+.filters-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 1.25rem;
+    flex-wrap: wrap;
+}
+
+.filter-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 30px;
+    padding: 0.55rem 1.1rem;
+    font-family: var(--font-heading);
+    font-weight: 600;
+    font-size: 0.9rem;
+    color: #111111;
+    cursor: pointer;
+}
+
+.filter-pill:hover {
+    border-color: #111111;
+}
+
+.filter-pill i {
+    color: #7c3aed;
+}
+
+.chip {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    color: #374151;
+}
+
+.chip:hover,
+.chip.active {
+    color: #111111;
+    border-color: #111111;
+    background: var(--mint);
+}
+
+/* Venue grid — 4 columns desktop, 16–20px gaps. */
+.arenas-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 18px;
+}
+
+/* Venue card — District anatomy: white, 1px light-grey border,
+   ~16px radius, little/no shadow. Whole card is a link to detail. */
+.arena-card {
+    border: 1px solid #e5e7eb;
+    border-radius: 16px;
+    background: #ffffff;
+    box-shadow: none;
+    cursor: pointer;
+    overflow: hidden;
+}
+
+.arena-card:hover {
+    transform: none;
+    border-color: #9ca3af;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.arena-card:focus-visible {
+    outline: 2px solid #7c3aed;
+    outline-offset: 2px;
+}
+
+/* Photo area ~3:2, rounded top corners (card overflow hides them). */
+.arena-card-img {
+    aspect-ratio: 3 / 2;
+    height: auto;
+    position: relative;
+}
+
+/* Real venue photo on a card: same 3:2 box, cropped, never stretched. */
+.arena-card-photo {
+    width: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+/* Rating line on a card ("★ 4.7 (78 reviews)") — only rendered
+   when the arena has a real rating; absent otherwise. */
+.arena-card-rating {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #111111;
+    margin-bottom: 0.5rem;
+}
+
+.arena-img-note {
+    position: absolute;
+    bottom: 0.75rem;
+    left: 0.75rem;
+    font-size: 0.75rem;
+    color: rgba(255, 255, 255, 0.9);
+    background: rgba(0, 0, 0, 0.35);
+    padding: 0.25rem 0.7rem;
+    border-radius: 30px;
+}
+
+.arena-card-body {
+    padding: 14px 16px 16px;
+}
+
+.arena-card-title {
+    font-size: 1rem;
+    font-weight: 700;
+    color: #111111;
+    margin-bottom: 0.25rem;
+}
+
+/* Grey line: "City • area". */
+.arena-card-area {
+    font-size: 0.85rem;
+    color: #6b7280;
+    margin-bottom: 0.75rem;
+}
+
+/* Pale-grey sport-tag pills, wrapping. */
+.arena-card-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.arena-tag {
+    background: #f3f4f6;
+    border: 1px solid #e5e7eb;
+    color: #374151;
+    font-size: 0.78rem;
+    font-weight: 500;
+    padding: 0.25rem 0.7rem;
+    border-radius: 30px;
+}
+
+/* The old card price/hours elements are gone from the render, but
+   keep their classes harmless on a white page if reused elsewhere. */
+.arena-price span:last-child {
+    color: #111111;
+}
+
+/* Filter modal */
+.filter-group {
+    margin-bottom: 1.5rem;
+}
+
+.filter-group h4 {
+    font-family: var(--font-heading);
+    font-size: 1rem;
+    font-weight: 700;
+    color: #111111;
+    margin-bottom: 0.6rem;
+}
+
+.filter-option {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0;
+    font-size: 0.95rem;
+    color: #374151;
+    cursor: pointer;
+}
+
+.filter-option input {
+    accent-color: #111111;
+}
+
+.filter-empty {
+    color: #6b7280;
+    font-size: 0.9rem;
+}
+
+.filter-footer {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 0.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid #e5e7eb;
+}
+
+/* Light versions of the shared surfaces (detail, AI, bookings,
+   modals, toasts) so nothing stays dark while landing is white. */
+.glass-panel {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+.modal {
+    background: rgba(17, 17, 17, 0.45);
+    backdrop-filter: none;
+}
+
+.modal-content {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+}
+
+.modal-close:hover {
+    color: #111111;
+}
+
+.modal-header h3 {
+    color: #111111;
+}
+
+.form-group label {
+    color: #374151;
+}
+
+.form-group input,
+.form-group select {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    color: #111111;
+}
+
+.form-group input:focus,
+.form-group select:focus {
+    border-color: #7c3aed;
+    box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.12);
+}
+
+.backend-banner {
+    background: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #991b1b;
+}
+
+.error-message {
+    color: #dc2626;
+}
+
+.ai-sidebar,
+.ai-chatbox {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+}
+
+.ai-sidebar-header h3 {
+    color: #111111;
+}
+
+.suggestion-btn {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    color: #111111;
+}
+
+.suggestion-btn:hover {
+    border-color: #7c3aed;
+    background: #f5f3ff;
+}
+
+.chat-header {
+    background: #ffffff;
+}
+
+.chat-model-info {
+    background: #f5f3ff;
+    color: #7c3aed;
+    border: 1px solid #ddd6fe;
+}
+
+.message.assistant .bubble {
+    background: #f3f4f6;
+    border: 1px solid #e5e7eb;
+    color: #111111;
+}
+
+.chat-input-area {
+    background: #ffffff;
+}
+
+.chat-input-area input {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    color: #111111;
+}
+
+.chat-input-area input:focus {
+    border-color: #7c3aed;
+    box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.12);
+}
+
+.bookings-table th {
+    color: #6b7280;
+}
+
+.bookings-table td {
+    color: #111111;
+}
+
+.status-tag.confirmed {
+    background: #dcfce7;
+    color: #166534;
+    border: 1px solid #bbf7d0;
+}
+
+.status-tag.pending {
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fde68a;
+}
+
+.status-tag.cancelled {
+    background: #fee2e2;
+    color: #991b1b;
+    border: 1px solid #fecaca;
+}
+
+.slot-btn {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    color: #374151;
+}
+
+.slot-btn:hover {
+    border-color: #7c3aed;
+    color: #111111;
+}
+
+.slot-btn.active {
+    background: #111111;
+    color: #ffffff;
+    border-color: #111111;
+    box-shadow: none;
+}
+
+.slot-btn.disabled {
+    background: #f9fafb !important;
+    border-color: #f3f4f6 !important;
+    color: #d1d5db !important;
+}
+
+.price-summary {
+    background: #f9fafb;
+}
+
+.summary-line.total {
+    color: #111111;
+}
+
+.detail-value,
+.detail-about {
+    color: #374151;
+}
+
+.detail-chip {
+    background: #f3f4f6;
+    border: 1px solid #e5e7eb;
+    color: #374151;
+}
+
+.detail-price-chart {
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+}
+
+.detail-price-value {
+    color: #111111;
+}
+
+.related-card {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+}
+
+.related-name:hover {
+    color: #7c3aed;
+}
+
+.toast {
+    background: #111111;
+    border: 1px solid #111111;
+    color: #ffffff;
+}
+
+.toast.success { border-left: 4px solid #22c55e; }
+.toast.info { border-left: 4px solid #7c3aed; }
+.toast.danger { border-left: 4px solid #ef4444; }
+
+.demo-hint,
+.auth-switch {
+    color: #6b7280;
+}
+
+.auth-switch a {
+    color: #7c3aed;
+}
+
+.count-badge {
+    background: #f3f4f6;
+    border: 1px solid #e5e7eb;
+    color: #111111;
+}
+
+.spinner {
+    border-color: #e5e7eb;
+    border-top-color: #7c3aed;
+}
+
+.loader-container {
+    color: #6b7280;
+}
+
+.empty-state i {
+    color: #7c3aed;
+}
+
+/* Responsive grid: 4 → 3 → 2 → 1 columns. */
+@media (max-width: 1100px) {
+    .arenas-grid {
+        grid-template-columns: repeat(3, 1fr);
+    }
+}
+
+@media (max-width: 1024px) {
+    .search-grid {
+        grid-template-columns: 1fr 1fr;
+    }
+}
+
+@media (max-width: 800px) {
+    .arenas-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+    .navbar {
+        flex-wrap: wrap;
+        height: auto;
+        padding: 0.75rem 16px;
+        gap: 0.75rem;
+    }
+    .location-pill {
+        order: 3;
+    }
+    .listing-title {
+        font-size: 1.6rem;
+    }
+}
+
+@media (max-width: 540px) {
+    .arenas-grid {
+        grid-template-columns: 1fr;
+    }
+    .search-grid {
+        grid-template-columns: 1fr;
+    }
+    .main-content {
+        padding: 1.5rem 16px 2.5rem;
     }
 }
