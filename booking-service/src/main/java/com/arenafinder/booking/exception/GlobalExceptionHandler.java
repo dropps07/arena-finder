@@ -34,6 +34,32 @@ public class GlobalExceptionHandler {
         return buildError(HttpStatus.FORBIDDEN, ex.getMessage());
     }
 
+    @ExceptionHandler(BookingException.ArenaNotFoundException.class)
+    public ResponseEntity<ErrorResponse> handleArenaNotFound(
+            BookingException.ArenaNotFoundException ex) {
+        return buildError(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(BookingException.BookingAlreadyCancelledException.class)
+    public ResponseEntity<ErrorResponse> handleAlreadyCancelled(
+            BookingException.BookingAlreadyCancelledException ex) {
+        return buildError(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(BookingException.ArenaServiceUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handleArenaUnavailable(
+            BookingException.ArenaServiceUnavailableException ex) {
+        return buildError(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
+    // Service-layer validation (e.g. endTime <= startTime, bad time
+    // format) is a client error (400), not a 500. Without this handler
+    // IllegalArgumentException fell through to the catch-all above.
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<ErrorResponse> handleIllegalArgument(IllegalArgumentException ex) {
+        return buildError(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ErrorResponse> handleValidation(
             MethodArgumentNotValidException ex) {

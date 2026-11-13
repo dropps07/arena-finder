@@ -61,7 +61,10 @@
                     <path>
                         <groupId>org.projectlombok</groupId>
                         <artifactId>lombok</artifactId>
-                        <version>1.18.36</version>
+                        <!-- Was hardcoded to 1.18.36 while the parent pins
+                             1.18.46 — use the parent version so all services
+                             compile against the same Lombok. -->
+                        <version>${lombok.version}</version>
                     </path>
                 </annotationProcessorPaths>
             </configuration>

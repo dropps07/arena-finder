@@ -1,6 +1,8 @@
 package com.arenafinder.gateway.filter;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 
 import javax.crypto.SecretKey;
 
@@ -29,45 +31,101 @@ import reactor.core.publisher.Mono;
  * WHY REACTIVE (Mono)?
  * Gateway uses WebFlux — non-blocking reactive framework.
  * Everything returns Mono<> instead of plain objects.
+ *
+ * SECURITY NOTES (fixed during the SWE-intern hardening pass):
+ * - The old code logged the full Authorization header at DEBUG level.
+ *   A bearer token in a log file is a stolen session. We now log only
+ *   whether a token was present and its length.
+ * - The old code used {@code r.header("X-User-Id", ...)} which APPENDS
+ *   a second X-User-Id header if the client already sent one.
+ *   Downstream services read a single Long header, so a client-supplied
+ *   header could spoof another user or break parsing. We now REMOVE
+ *   any client-supplied X-User-Id / X-User-Role headers first, then
+ *   set them from the verified token. Downstream services must still
+ *   never be exposed publicly — this header is only trustworthy
+ *   because the gateway is the single entry point.
+ * - Public routes are matched EXACTLY. The old startsWith() match
+ *   also made e.g. "/auth/login-evil" public. The one prefix rule is
+ *   GET /arenas/**, which is read-only discovery and is public on
+ *   purpose; POST/PUT/DELETE /arenas still need a token.
+ * - The JWT secret is validated at startup: a short or well-known
+ *   placeholder secret (the ones that used to ship in the repo)
+ *   fails fast instead of signing forgeable tokens.
  */
 @Component
 public class JwtAuthFilter implements GlobalFilter, Ordered {
 
+    static final Set<String> FORBIDDEN_SECRETS = Set.of(
+            "local-dev-secret-must-be-at-least-32-characters-long",
+            "dev-secret-change-me-in-production",
+            "change-me",
+            "secret");
+
     private final SecretKey secretKey;
 
-    // Public routes — no token needed
+    // Public routes — no token needed (exact matches only)
     private static final List<String> PUBLIC_ROUTES = List.of(
             "/auth/login",
             "/auth/register",
             "/actuator/health");
 
+    // Read-only arena discovery is public too: people browse arenas
+    // before signing up. Only GET is public — POST / PUT / DELETE
+    // still need a token (and ARENA_OWNER for creation). This is also
+    // what lets the frontend show real arenas on a fresh load instead
+    // of silently falling back to fake data.
+    private static boolean isPublicRoute(ServerWebExchange exchange) {
+        String path = exchange.getRequest().getPath().toString();
+        if (PUBLIC_ROUTES.contains(path)) {
+            return true;
+        }
+        return "GET".equalsIgnoreCase(exchange.getRequest().getMethod().name())
+                && (path.equals("/arenas") || path.startsWith("/arenas/"));
+    }
+
     public JwtAuthFilter(@Value("${jwt.secret}") String secret) {
-        this.secretKey = Keys.hmacShaKeyFor(secret.getBytes());
+        this.secretKey = Keys.hmacShaKeyFor(requireStrongSecret(secret).getBytes(StandardCharsets.UTF_8));
+    }
+
+    static String requireStrongSecret(String secret) {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalArgumentException(
+                    "jwt.secret is not set. Set JWT_SECRET (at least 32 characters, "
+                            + "e.g. from `openssl rand -hex 32`).");
+        }
+        if (FORBIDDEN_SECRETS.contains(secret)) {
+            throw new IllegalArgumentException(
+                    "jwt.secret uses a well-known placeholder value from this repo. "
+                            + "Generate a fresh secret with `openssl rand -hex 32` and set JWT_SECRET.");
+        }
+        if (secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalArgumentException(
+                    "jwt.secret must be at least 32 bytes for HS256.");
+        }
+        return secret;
     }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         String path = exchange.getRequest().getPath().toString();
-        log.debug("=== GATEWAY FILTER ===");
-        log.debug("Path: {}", path);
+        log.debug("Gateway filter — path: {}", path);
 
-        if (PUBLIC_ROUTES.stream().anyMatch(path::startsWith)) {
+        if (isPublicRoute(exchange)) {
             log.debug("Public route — passing through");
             return chain.filter(exchange);
         }
 
         String authHeader = exchange.getRequest()
                 .getHeaders().getFirst("Authorization");
-        log.debug("Auth header: {}", authHeader);
 
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            log.debug("No valid auth header found");
+            log.debug("No Bearer token present");
             exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
             return exchange.getResponse().setComplete();
         }
 
         String token = authHeader.substring(7);
-        log.debug("Token length: {}", token.length());
+        log.debug("Bearer token present, length: {}", token.length());
 
         try {
             Claims claims = Jwts.parser()
@@ -78,8 +136,15 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
             log.debug("Token valid — userId: {}", claims.getSubject());
 
             ServerWebExchange modifiedExchange = exchange.mutate()
-                    .request(r -> r.header("X-User-Id", claims.getSubject())
-                            .header("X-User-Role", claims.get("role", String.class)))
+                    .request(r -> r.headers(headers -> {
+                        // Drop any client-supplied identity headers first —
+                        // the only trustworthy values are the ones in the
+                        // verified token (see class Javadoc).
+                        headers.remove("X-User-Id");
+                        headers.remove("X-User-Role");
+                        headers.set("X-User-Id", claims.getSubject());
+                        headers.set("X-User-Role", claims.get("role", String.class));
+                    }))
                     .build();
 
             return chain.filter(modifiedExchange);

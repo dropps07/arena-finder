@@ -28,6 +28,12 @@ spring:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
 
+  # URL of the Arena Service (set by docker-compose in containers).
+  # Booking verifies the arena exists and reads its price through this
+  # REST API — it never touches the arena database.
+arena-service:
+  url: ${ARENA_SERVICE_URL:http://localhost:8082}
+
 server:
   port: ${SERVER_PORT:8083}
 

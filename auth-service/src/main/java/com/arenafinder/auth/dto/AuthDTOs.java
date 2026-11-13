@@ -71,6 +71,7 @@ public class AuthDTOs {
      */
     @Data
     public static class LoginResponse {
+        private Long userId;
         private String token;
         private String email;
         private String name;
@@ -78,9 +79,10 @@ public class AuthDTOs {
         private long expiresIn; // milliseconds
 
         // Static factory — cleaner than a big constructor call
-        public static LoginResponse of(String token, String email,
+        public static LoginResponse of(Long userId, String token, String email,
                 String name, String role, long expiresIn) {
             LoginResponse r = new LoginResponse();
+            r.userId = userId;
             r.token = token;
             r.email = email;
             r.name = name;

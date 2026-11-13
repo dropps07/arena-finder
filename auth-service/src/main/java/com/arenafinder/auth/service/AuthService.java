@@ -55,24 +55,20 @@ public class AuthService {
      * vs "wrong password", an attacker could enumerate valid emails.
      */
     public LoginResponse login(LoginRequest request) {
-        log.info("=== LOGIN DEBUG ===");
-        log.info("Email received: '{}'", request.getEmail());
-        log.info("Email length: {}", request.getEmail().length());
-
-        // Step 1: find user by email
-        User user = userRepository.findByEmail(request.getEmail())
+        // Step 1: find user by email (normalised the same way as at registration)
+        User user = userRepository.findByEmail(normaliseEmail(request.getEmail()))
                 .orElseThrow(() -> {
                     log.warn("Login failed — email not found: {}", request.getEmail());
                     // Same message as wrong password — intentional
                     return new AuthException.InvalidCredentialsException();
                 });
 
-        log.info("User FOUND: {}", user.getEmail());
-        boolean matches = passwordEncoder.matches(request.getPassword(), user.getPassword());
-        log.info("Password matches: {}", matches);
         // Step 2: verify password against stored BCrypt hash
         // passwordEncoder.matches(rawPassword, hashedPassword)
-        // BCrypt is slow by design — makes brute-force attacks expensive
+        // BCrypt is slow by design — makes brute-force attacks expensive.
+        // Call matches() exactly once: it is deliberately expensive, and
+        // logging the boolean result (as the old code did) leaks
+        // authentication outcomes into the logs.
         if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
             log.warn("Login failed — wrong password for: {}", request.getEmail());
             throw new AuthException.InvalidCredentialsException();
@@ -83,6 +79,7 @@ public class AuthService {
         log.info("Login successful for: {}", request.getEmail());
 
         return LoginResponse.of(
+                user.getId(),
                 token,
                 user.getEmail(),
                 user.getName(),
@@ -99,25 +96,23 @@ public class AuthService {
     @Transactional
     public LoginResponse register(RegisterRequest request) {
         log.info("Registration attempt for email: {}", request.getEmail());
+        String email = normaliseEmail(request.getEmail());
 
         // Check for duplicate email BEFORE trying to save
         // (the DB would also reject it, but this gives a cleaner error message)
-        if (userRepository.existsByEmail(request.getEmail())) {
-            throw new AuthException.EmailAlreadyExistsException(request.getEmail());
+        if (userRepository.existsByEmail(email)) {
+            throw new AuthException.EmailAlreadyExistsException(email);
         }
 
-        // Parse role — default to PLAYER if unrecognised
-        User.Role role;
-        try {
-            role = User.Role.valueOf(request.getRole().toUpperCase());
-        } catch (IllegalArgumentException e) {
-            role = User.Role.PLAYER;
-        }
+        // Parse role — default to PLAYER if missing or unrecognised.
+        // The old code called request.getRole().toUpperCase() unguarded,
+        // so an explicit JSON null role threw a NullPointerException (500).
+        User.Role role = parseRole(request.getRole());
 
         // Build and save the user
         // NEVER save the raw password — always hash it first
         User user = User.builder()
-                .email(request.getEmail())
+                .email(email)
                 .password(passwordEncoder.encode(request.getPassword()))
                 .name(request.getName())
                 .role(role)
@@ -129,6 +124,7 @@ public class AuthService {
         // Generate JWT and return (user is now logged in)
         String token = jwtUtil.generateToken(user);
         return LoginResponse.of(
+                user.getId(),
                 token,
                 user.getEmail(),
                 user.getName(),
@@ -148,9 +144,34 @@ public class AuthService {
                     Long.parseLong(claims.getSubject()),
                     claims.get("email", String.class),
                     claims.get("role", String.class));
-        } catch (JwtException e) {
+        } catch (JwtException | NumberFormatException e) {
+            // NumberFormatException: a token whose "sub" claim is not a
+            // number is malformed, not a server error — treat it as an
+            // invalid token (401), not a 500.
             log.warn("Token validation failed: {}", e.getMessage());
             throw new AuthException.InvalidTokenException();
+        }
+    }
+
+    /**
+     * Emails are case-insensitive, so store and look them up in one
+     * canonical form. Without this, "Player@Arena.com" and
+     * "player@arena.com" are two different accounts and login fails
+     * for one of them.
+     */
+    static String normaliseEmail(String email) {
+        return email == null ? null : email.trim().toLowerCase();
+    }
+
+    /** Missing or unrecognised role → PLAYER (the safe default). */
+    static User.Role parseRole(String role) {
+        if (role == null || role.isBlank()) {
+            return User.Role.PLAYER;
+        }
+        try {
+            return User.Role.valueOf(role.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            return User.Role.PLAYER;
         }
     }
 }

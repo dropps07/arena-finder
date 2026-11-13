@@ -4,6 +4,18 @@ spring:
 
     cloud:
         gateway:
+            # CORS — the browser frontend (served from :3000, or from
+            # GitHub Pages) is a different origin from the gateway.
+            # Without this, browsers block every fetch call, so the
+            # frontend can never talk to the API at all.
+            # Dev-only: allows any origin. Restrict allowedOrigins to
+            # your real frontend origin before deploying anywhere.
+            globalcors:
+                cors-configurations:
+                    '[/**]':
+                        allowedOrigins: "*"
+                        allowedMethods: [GET, POST, PUT, DELETE, OPTIONS]
+                        allowedHeaders: [Authorization, Content-Type, X-User-Id, X-User-Role]
             routes:
                 - id: auth-service
                   uri: ${AUTH_SERVICE_URL:http://localhost:8081}

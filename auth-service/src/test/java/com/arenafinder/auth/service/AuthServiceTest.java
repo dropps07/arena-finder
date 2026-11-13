@@ -188,4 +188,98 @@ class AuthServiceTest {
         verify(passwordEncoder, times(1)).encode("password123");
         verify(userRepository, times(1)).save(any(User.class));
     }
+
+    @Test
+    @DisplayName("Register with a null role defaults to PLAYER (no 500)")
+    void register_nullRole_defaultsToPlayer() {
+        // The old code called request.getRole().toUpperCase() unguarded,
+        // so an explicit JSON null role threw a NullPointerException.
+        RegisterRequest request = new RegisterRequest();
+        request.setEmail("newuser@arena.com");
+        request.setPassword("password123");
+        request.setName("New User");
+        request.setRole(null); // explicit null, as in {"role": null}
+
+        User savedUser = User.builder()
+                .id(2L)
+                .email("newuser@arena.com")
+                .password("$hashed")
+                .name("New User")
+                .role(User.Role.PLAYER)
+                .build();
+
+        when(userRepository.existsByEmail("newuser@arena.com")).thenReturn(false);
+        when(passwordEncoder.encode("password123")).thenReturn("$hashed");
+        when(userRepository.save(any(User.class))).thenReturn(savedUser);
+        when(jwtUtil.generateToken(savedUser)).thenReturn("new.jwt.token");
+        when(jwtUtil.getExpirationMs()).thenReturn(86400000L);
+
+        LoginResponse response = authService.register(request);
+
+        assertThat(response.getRole()).isEqualTo("PLAYER");
+        // The saved user must actually be a PLAYER, not whatever the
+        // null was coerced to.
+        org.mockito.ArgumentCaptor<User> captor = org.mockito.ArgumentCaptor.forClass(User.class);
+        verify(userRepository).save(captor.capture());
+        assertThat(captor.getValue().getRole()).isEqualTo(User.Role.PLAYER);
+    }
+
+    @Test
+    @DisplayName("Register normalises a mixed-case email to lowercase")
+    void register_uppercaseEmail_normalised() {
+        RegisterRequest request = new RegisterRequest();
+        request.setEmail("NewUser@Arena.com");
+        request.setPassword("password123");
+        request.setName("New User");
+
+        User savedUser = User.builder()
+                .id(2L)
+                .email("newuser@arena.com")
+                .password("$hashed")
+                .name("New User")
+                .role(User.Role.PLAYER)
+                .build();
+
+        when(userRepository.existsByEmail("newuser@arena.com")).thenReturn(false);
+        when(passwordEncoder.encode("password123")).thenReturn("$hashed");
+        when(userRepository.save(any(User.class))).thenReturn(savedUser);
+        when(jwtUtil.generateToken(savedUser)).thenReturn("new.jwt.token");
+        when(jwtUtil.getExpirationMs()).thenReturn(86400000L);
+
+        authService.register(request);
+
+        verify(userRepository, times(1)).existsByEmail("newuser@arena.com");
+        org.mockito.ArgumentCaptor<User> captor = org.mockito.ArgumentCaptor.forClass(User.class);
+        verify(userRepository).save(captor.capture());
+        assertThat(captor.getValue().getEmail()).isEqualTo("newuser@arena.com");
+    }
+
+    @Test
+    @DisplayName("Login looks the user up by the normalised (lowercase) email")
+    void login_uppercaseEmail_normalised() {
+        loginRequest.setEmail("Player@Arena.com");
+        when(userRepository.findByEmail("player@arena.com"))
+                .thenReturn(Optional.of(testUser));
+        when(passwordEncoder.matches("password123", testUser.getPassword()))
+                .thenReturn(true);
+        when(jwtUtil.generateToken(testUser)).thenReturn("mock.jwt.token");
+        when(jwtUtil.getExpirationMs()).thenReturn(86400000L);
+
+        authService.login(loginRequest);
+
+        verify(userRepository, times(1)).findByEmail("player@arena.com");
+    }
+
+    @Test
+    @DisplayName("Validate with a non-numeric subject returns 401, not 500")
+    void validate_nonNumericSubject_throwsInvalidToken() {
+        // A forged token whose subject is not a user id used to throw
+        // NumberFormatException out of validate() — a 500.
+        io.jsonwebtoken.Claims claims = mock(io.jsonwebtoken.Claims.class);
+        when(claims.getSubject()).thenReturn("not-a-user-id");
+        when(jwtUtil.validateAndExtract("some.token")).thenReturn(claims);
+
+        assertThatThrownBy(() -> authService.validate("some.token"))
+                .isInstanceOf(AuthException.InvalidTokenException.class);
+    }
 }

@@ -25,4 +25,28 @@ public class BookingException {
             super("You don't have permission to modify this booking");
         }
     }
+
+    /** No arena with this id exists (verified via the Arena Service). */
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public static class ArenaNotFoundException extends RuntimeException {
+        public ArenaNotFoundException(Long arenaId) {
+            super("Arena not found with id: " + arenaId);
+        }
+    }
+
+    /** Cancelling a booking that is already cancelled is a conflict, not a success. */
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public static class BookingAlreadyCancelledException extends RuntimeException {
+        public BookingAlreadyCancelledException(Long id) {
+            super("Booking " + id + " is already cancelled");
+        }
+    }
+
+    /** The Arena Service could not be reached, so the booking cannot be verified. */
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public static class ArenaServiceUnavailableException extends RuntimeException {
+        public ArenaServiceUnavailableException(Throwable cause) {
+            super("Arena Service is unavailable — booking cannot be verified right now", cause);
+        }
+    }
 }

@@ -2,8 +2,32 @@ spring:
   application:
     name: notification-service
 
+  # Kafka consumer config. The old file had none at all, so even if a
+  # listener had existed it would have tried localhost:9092 with the
+  # default group — wrong inside Docker, where the broker is "kafka".
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: notification-service
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+  # Email is NOT configured on purpose (see NotificationService):
+  # spring.mail.* properties go here when real SMTP credentials exist.
+  # mail:
+  #   host: ${SMTP_HOST:}
+  #   username: ${SMTP_USERNAME:}
+  #   password: ${SMTP_PASSWORD:}
+
 server:
   port: ${SERVER_PORT:8084}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
 
 logging:
   level:
