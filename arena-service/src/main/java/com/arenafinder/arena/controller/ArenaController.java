@@ -51,7 +51,7 @@ public class ArenaController {
             return ResponseEntity
                     .ok(arenaService.getArenasByCityAndSport(city, Arena.Sport.valueOf(sport.toUpperCase())));
         } else if (sport != null) {
-            return ResponseEntity.ok(arenaService.getArenasBySport(Arena.Sport.valueOf(sport)));
+            return ResponseEntity.ok(arenaService.getArenasBySport(Arena.Sport.valueOf(sport.toUpperCase())));
         } else if (city != null) {
             return ResponseEntity.ok(arenaService.getArenasByCity(city));
         }
@@ -71,9 +71,10 @@ public class ArenaController {
     @PostMapping
     public ResponseEntity<ArenaResponse> createArena(
             @Valid @RequestBody CreateArenaRequest request,
-            @RequestHeader("X-User-Id") Long ownerId) {
+            @RequestHeader("X-User-Id") Long ownerId,
+            @RequestHeader(value = "X-User-Role", required = false) String role) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(arenaService.createArena(request, ownerId));
+                .body(arenaService.createArena(request, ownerId, role));
     }
 
     @PutMapping("/{id}")

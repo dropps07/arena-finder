@@ -1,6 +1,8 @@
 package com.arenafinder.arena.service;
 
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -24,7 +26,15 @@ public class ArenaService {
     private final ArenaRepository arenaRepository;
 
     @Transactional
-    public ArenaResponse createArena(CreateArenaRequest request, Long ownerId) {
+    public ArenaResponse createArena(CreateArenaRequest request, Long ownerId, String role) {
+        // Only arena owners may list arenas. The old code let any
+        // authenticated user create one — the gateway only proves who
+        // you are, not what you are allowed to do.
+        if (!"ARENA_OWNER".equals(role)) {
+            throw new UnauthorizedArenaAccessException();
+        }
+        validateCoordinates(request.getLatitude(), request.getLongitude());
+        validateTimes(request.getOpenTime(), request.getCloseTime());
         log.info("Creating arena: {}", request.getName());
         Arena arena = Arena.builder()
                 .name(request.getName())
@@ -36,6 +46,12 @@ public class ArenaService {
                 .closeTime(request.getCloseTime())
                 .pricePerHour(request.getPricePerHour())
                 .sport(request.getSport())
+                .phone(request.getPhone())
+                .surface(request.getSurface())
+                .facilities(request.getFacilities())
+                .rating(request.getRating())
+                .reviewCount(request.getReviewCount())
+                .photoUrl(request.getPhotoUrl())
                 .ownerId(ownerId)
                 .build();
         arena = arenaRepository.save(arena);
@@ -55,6 +71,12 @@ public class ArenaService {
         response.setCloseTime(arena.getCloseTime());
         response.setPricePerHour(arena.getPricePerHour());
         response.setSport(arena.getSport());
+        response.setPhone(arena.getPhone());
+        response.setSurface(arena.getSurface());
+        response.setFacilities(arena.getFacilities());
+        response.setRating(arena.getRating());
+        response.setReviewCount(arena.getReviewCount());
+        response.setPhotoUrl(arena.getPhotoUrl());
         return response;
     }
 
@@ -65,26 +87,70 @@ public class ArenaService {
         return mapToResponse(arena);
     }
 
-    // get arenas by sport
+    // get arenas by sport — a BOTH arena hosts every sport, so it
+    // is included for any sport filter (FOOTBALL, BADMINTON, or
+    // BOTH itself). The old exact findBySport never returned BOTH
+    // arenas for a FOOTBALL or BADMINTON search; getArenasNearby
+    // already included them, this path did not (CHANGES.md §13 B).
     public List<ArenaResponse> getArenasBySport(Arena.Sport sport) {
-        return arenaRepository.findBySport(sport).stream()
+        return arenaRepository.findBySportIn(List.of(sport, Arena.Sport.BOTH)).stream()
                 .map(this::mapToResponse)
                 .collect(Collectors.toList());
     }
 
     public List<ArenaResponse> getArenasNearby(Double lat, Double lng,
             Double radiusKm, String sport) {
-        // Haversine formula — finds arenas within radiusKm
+        validateCoordinates(lat, lng);
+        if (radiusKm == null || radiusKm <= 0 || radiusKm > 500) {
+            throw new IllegalArgumentException("radiusKm must be between 0 and 500");
+        }
+        // Haversine formula — finds arenas within radiusKm, nearest
+        // first, with the distance on each result so the frontend can
+        // show "2.3 km" on the card. The plain /arenas list never sets
+        // distanceKm, so its response is unchanged.
         return arenaRepository.findAll().stream()
-                .filter(arena -> {
-                    double distance = calculateDistance(lat, lng,
-                            arena.getLatitude(), arena.getLongitude());
-                    return distance <= radiusKm;
+                .map(arena -> Map.entry(arena, calculateDistance(lat, lng,
+                        arena.getLatitude(), arena.getLongitude())))
+                .filter(entry -> entry.getValue() <= radiusKm)
+                // An arena marked BOTH hosts every sport, so it matches
+                // any sport filter. The old filter compared the sport
+                // name exactly, so BOTH arenas never appeared in a
+                // FOOTBALL or BADMINTON search.
+                .filter(entry -> sport == null || "BOTH".equals(entry.getKey().getSport().name())
+                        || entry.getKey().getSport().name().equalsIgnoreCase(sport))
+                .sorted(Comparator.comparingDouble(Map.Entry::getValue))
+                .map(entry -> {
+                    ArenaResponse response = mapToResponse(entry.getKey());
+                    response.setDistanceKm(Math.round(entry.getValue() * 10.0) / 10.0);
+                    return response;
                 })
-                .filter(arena -> sport == null ||
-                        arena.getSport().name().equals(sport.toUpperCase()))
-                .map(this::mapToResponse)
                 .collect(Collectors.toList());
+    }
+
+    /** Latitude -90..90, longitude -180..180. Out-of-range values are a 400, not a silent wrong result. */
+    static void validateCoordinates(Double lat, Double lng) {
+        if (lat == null || lat < -90 || lat > 90) {
+            throw new IllegalArgumentException("latitude must be between -90 and 90");
+        }
+        if (lng == null || lng < -180 || lng > 180) {
+            throw new IllegalArgumentException("longitude must be between -180 and 180");
+        }
+    }
+
+    /** Times are "HH:mm"; opening must be before closing. */
+    static void validateTimes(String openTime, String closeTime) {
+        if (openTime == null || closeTime == null) {
+            return;
+        }
+        try {
+            java.time.LocalTime open = java.time.LocalTime.parse(openTime);
+            java.time.LocalTime close = java.time.LocalTime.parse(closeTime);
+            if (!close.isAfter(open)) {
+                throw new IllegalArgumentException("closeTime must be after openTime");
+            }
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new IllegalArgumentException("openTime and closeTime must be HH:mm (24-hour)");
+        }
     }
 
     private double calculateDistance(double lat1, double lng1,
@@ -99,9 +165,18 @@ public class ArenaService {
         return R * c;
     }
 
-    // get arenas by city and sport
+    // get arenas by city and sport — case-insensitive, so "lucknow",
+    // "LUCKNOW" and "Lucknow" all match the stored "Lucknow".
+    // A BOTH arena hosts every sport, so it is included for any
+    // sport filter: the old findByCityAndSportIgnoreCase matched
+    // the enum exactly, so BOTH arenas never appeared in a
+    // city+FOOTBALL or city+BADMINTON search. Only getArenasNearby
+    // handled BOTH before this (CHANGES.md §13 B). The city lookup
+    // is done first and the sport is filtered in memory, so no new
+    // repository query was needed.
     public List<ArenaResponse> getArenasByCityAndSport(String city, Arena.Sport sport) {
-        return arenaRepository.findByCityAndSport(city, sport).stream()
+        return arenaRepository.findByCityIgnoreCase(normaliseCity(city)).stream()
+                .filter(a -> a.getSport() == sport || a.getSport() == Arena.Sport.BOTH)
                 .map(this::mapToResponse)
                 .collect(Collectors.toList());
     }
@@ -113,11 +188,17 @@ public class ArenaService {
                 .collect(Collectors.toList());
     }
 
-    // get by city
+    // get by city — case-insensitive, leading/trailing whitespace trimmed,
+    // so " lucknow " finds the Lucknow arenas too.
     public List<ArenaResponse> getArenasByCity(String city) {
-        return arenaRepository.findByCity(city).stream()
+        return arenaRepository.findByCityIgnoreCase(normaliseCity(city)).stream()
                 .map(this::mapToResponse)
                 .collect(Collectors.toList());
+    }
+
+    /** City params are trimmed before lookup; null stays null. */
+    private static String normaliseCity(String city) {
+        return city == null ? null : city.trim();
     }
 
     // update — only owner can update
@@ -128,6 +209,19 @@ public class ArenaService {
 
         if (!arena.getOwnerId().equals(ownerId)) {
             throw new UnauthorizedArenaAccessException();
+        }
+        if (request.getLatitude() != null || request.getLongitude() != null) {
+            validateCoordinates(
+                    request.getLatitude() != null ? request.getLatitude() : arena.getLatitude(),
+                    request.getLongitude() != null ? request.getLongitude() : arena.getLongitude());
+        }
+        if (request.getPricePerHour() != null && request.getPricePerHour() <= 0) {
+            throw new IllegalArgumentException("pricePerHour must be greater than 0");
+        }
+        if (request.getOpenTime() != null || request.getCloseTime() != null) {
+            validateTimes(
+                    request.getOpenTime() != null ? request.getOpenTime() : arena.getOpenTime(),
+                    request.getCloseTime() != null ? request.getCloseTime() : arena.getCloseTime());
         }
         if (request.getName() != null)
             arena.setName(request.getName());
@@ -147,6 +241,18 @@ public class ArenaService {
             arena.setPricePerHour(request.getPricePerHour());
         if (request.getSport() != null)
             arena.setSport(request.getSport());
+        if (request.getPhone() != null)
+            arena.setPhone(request.getPhone());
+        if (request.getSurface() != null)
+            arena.setSurface(request.getSurface());
+        if (request.getFacilities() != null)
+            arena.setFacilities(request.getFacilities());
+        if (request.getRating() != null)
+            arena.setRating(request.getRating());
+        if (request.getReviewCount() != null)
+            arena.setReviewCount(request.getReviewCount());
+        if (request.getPhotoUrl() != null)
+            arena.setPhotoUrl(request.getPhotoUrl());
         arena = arenaRepository.save(arena); // ← was missing
         log.info("Arena updated successfully with ID: {}", arena.getId());
         return mapToResponse(arena);
