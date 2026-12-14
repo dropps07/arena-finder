@@ -47,9 +47,9 @@ import reactor.core.publisher.Mono;
  * 1. RECOMMEND (as before): parse a message into a structured intent
  *    (sport, city, max price), ask the Arena Service (REST, never its
  *    database) for real arenas, and answer deterministically.
- *    Groq was removed from the chat path 2026-12-15: alternating
- *    LLM/local replies forgot slots between turns and emitted raw
- *    markdown. One engine now owns state, booking and policy.
+ *    State, booking and policy are deterministic. Groq, when a key
+ *    is configured, only rephrases search replies (GroqPhraser,
+ *    number-preservation validated, deterministic fallback).
  *
  * 2. BOOK (CHANGES.md §13): a message that asks to book — "book me
  *    the cheapest football turf in Lucknow this Saturday 6-8pm" —
@@ -63,9 +63,9 @@ import reactor.core.publisher.Mono;
  *    X-User-Id header the gateway set); a client-supplied user id
  *    is never trusted. Logged-out users get a plain "you're not
  *    logged in" reply with what WOULD be booked, never a fake
- *    confirmation. The local engine does all of this too — no Groq
- *    key is needed to book — and a local-engine reply is never
- *    labelled as Groq (fallback=true).
+ *    confirmation. No Groq key is needed to book, and a
+ *    deterministic reply is never labelled as Groq (fallback=true;
+ *    Groq-phrased search replies carry fallback=false).
  *
  * 3. REMEMBER (CHANGES.md §13 B): the last search intent
  *    (sport/city/max price/group size) and the last recommended
@@ -74,11 +74,9 @@ import reactor.core.publisher.Mono;
  *    is keyed by the user id the gateway derived from the verified
  *    JWT, never by anything the client sends, so one user's
  *    context can never leak into another user's chat. Logged-out
- *    callers never reach this service at all (the gateway 401s
- *    /ai/** without a token), so there is no anonymous session
- *    to keep or to leak. Memory is in-memory only: a restart
- *    forgets it, and a bare follow-up with no memory says so
- *    plainly instead of guessing.
+ *    chat is optional-auth at the gateway (describe-only, slots
+ *    keyed by session id, adopted on login). Memory is Redis-backed
+ *    with an in-memory fallback (ChatSessionStore).
  *
  * 4. GROUP SIZE (§13 B): "for 10 people" / "we are 8" / "group
  *    of 12" ranks arenas by the "<n>-a-side" formats in their
@@ -102,146 +100,36 @@ import reactor.core.publisher.Mono;
 @Slf4j
 public class AiRecommendationService {
 
-    // Budget: "under 800", "max 1k", "budget 800", "800 tak",
-    // "800 ke andar", "1.5k se kam" (Hinglish, 2026-12-15).
-    private static final Pattern MAX_PRICE_PATTERN = Pattern.compile(
-            "(?:under|below|less than|max(?:imum)?|budget|upto|up to|within)\\s*"
-                    + "(?:rs\\.?|inr|₹)?\\s*(\\d+(?:\\.\\d+)?)(k)?\\b");
-    private static final Pattern MAX_PRICE_HINGLISH_PATTERN = Pattern.compile(
-            "(?:rs\\.?|inr|₹)?\\s*(\\d+(?:\\.\\d+)?)(k)?\\s*"
-                    + "(?:tak|ke andar|se kam|rupees? tak)\\b");
 
-    // Group size: "for 10 people", "we are 8", "group of 12",
-    // "10 of us", "8 players". The number must come with a
-    // people-word, so "under 600" or "6-8pm" never parse as a
-    // group size. 1–50 only — anything bigger is not a group.
-    private static final Pattern GROUP_OF_PATTERN =
-            Pattern.compile("\\b(?:group|team)\\s+of\\s+(\\d+)\\b");
-    private static final Pattern FOR_N_PEOPLE_PATTERN =
-            Pattern.compile("\\bfor\\s+(\\d+)\\s+(?:people|players|friends)\\b");
-    private static final Pattern WE_ARE_N_PATTERN =
-            Pattern.compile("\\bwe\\s+are\\s+(\\d+)\\b");
-    private static final Pattern N_OF_US_PATTERN =
-            Pattern.compile("\\b(\\d+)\\s+of\\s+us\\b");
-    private static final Pattern N_PLAYERS_PATTERN =
-            Pattern.compile("\\b(\\d+)\\s+players?\\b");
-    // Hinglish group size: "10 log", "hum 8 hain", "8 bande".
-    private static final Pattern HINGLISH_GROUP_PATTERNS = Pattern.compile(
-            "\\b(?:hum|ham)\\s+(\\d+)\\b|\\b(\\d+)\\s+(?:log|bande|jan)\\b");
 
-    /** "<n>-a-side" formats in a facilities string ("6-a-side; box cricket"). */
-    private static final Pattern FORMAT_PATTERN =
-            Pattern.compile("(\\d+)\\s*-a-side");
 
-    // A bare follow-up with no previous search behind it: "cheaper
-    // ones?", "what about ...?", "any ... there?", "same as ...".
-    // Only used when the message parses to NO intent at all and
-    // there is no memory — then the reply says so plainly.
-    private static final Pattern BARE_FOLLOW_UP_PATTERN = Pattern.compile(
-            "\\b(cheaper|what about|there\\b|same as|any more|other ones|else|again)\\b");
 
-    // "Same as last time": the user wants their most recent booking
-    // looked up. "my usual" covers "book my usual turf".
-    private static final Pattern SAME_AS_LAST_TIME_PATTERN = Pattern.compile(
-            "\\b(same as last time|same as before|like last time|my usual|my last booking)\\b");
 
-    // --- Policy questions (2026-12-15) ------------------------------
-    // Refund / cancellation / hold / payment questions are answered
-    // DETERMINISTICALLY from the real rules (booking-service slice
-    // 1 + slice 5), before Groq and before arena search: an LLM
-    // paraphrase of a refund policy is how users get promised a
-    // refund the server will not give. Patterns are deliberately
-    // question-shaped so a booking request that merely mentions
-    // payment ("book X, I'll pay now") is not hijacked.
-    private static final Pattern REFUND_PATTERN = Pattern.compile("\\b(refund|paisa wapas|paise wapas|refund milega)");
-    private static final Pattern CANCEL_POLICY_PATTERN = Pattern.compile(
-            "\\b(cancellation policy|cancel policy|how (do|can) i cancel|how to cancel"
-                    + "|can i cancel|cancelling|cancel my booking|cancel a booking"
-                    + "|cancel the booking|cancel booking|cancel kaise|cancel karna)\\b");
-    private static final Pattern HOLD_PATTERN = Pattern.compile(
-            "\\b(15[ -]?min|payment hold|what is (a |the )?hold"
-                    + "|hold (expire|expiry|duration|time|last)|how long.*(hold|held)"
-                    + "|what happens.*(hold|held|expire)|slot (is )?held|held for)\\b");
-    private static final Pattern PAYMENT_PATTERN = Pattern.compile(
-            "\\b(how (do|can) i pay|how to pay|when (do|should) i pay|payment (work|works|method|methods|options)"
-                    + "|pay for (my|the) booking|complete (the )?payment|make (the )?payment|payment kaise|pay kaise)\\b");
-    private static final Pattern HOW_BOOKING_WORKS_PATTERN = Pattern.compile(
-            "\\b(how (does|do) booking(s)? work|how to book|how (do|can) i book|booking kaise)\\b");
 
-    // Ranking requests: "best rated" sorts by real rating (unrated
-    // last — never treated as 0-star venues, just unknown);
-    // "cheapest" sorts by price. Both add an explicit note saying
-    // which order the list is in.
-    private static final Pattern BEST_RATED_PATTERN = Pattern.compile(
-            "\\b(best[ -]?rated|highest[ -]?rated|top[ -]?rated|best rating|highest rating|sabse best|best wala)\\b");
-    private static final Pattern CHEAPEST_PATTERN = Pattern.compile(
-            "\\b(cheapest|lowest price|cheapest first|sort by price|sabse sasta|sasta wala)\\b");
 
     // Confirmation of a pending booking summary. Deliberately
     // whole-message (after trimming punctuation) so "yes, but
     // cheaper" or "book a badminton court" never confirm by accident.
-    private static final Pattern CONFIRM_PATTERN = Pattern.compile(
-            "^(book|book it|book that|book this|confirm|confirm it|yes|yeah|yep|ok|okay|sure|go ahead|do it|lock it|lock it in|reserve|reserve it|haan|han|theek hai|thik hai|pakka|kar do|kardo|book kar do|book kardo|haan book kar do)[.! ]*$");
-    // Picking from a numbered list the assistant just showed: "1", "2.", "option 2".
-    private static final Pattern CHOICE_PATTERN = Pattern.compile(
-            "^(?:option\\s*)?([1-9])\\.?$");
 
     // --- Booking-intent parsing -------------------------------------
 
-    private static final Pattern ISO_DATE_PATTERN =
-            Pattern.compile("\\b(\\d{4})-(\\d{2})-(\\d{2})\\b");
-    // "15 dec", "15dec" and "15th December" all parse — users type
-    // the compact form in chat (screenshot 2026-12-15).
-    private static final Pattern DAY_MONTH_PATTERN =
-            Pattern.compile("\\b(\\d{1,2})(?:st|nd|rd|th)?\\s*(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\b");
-    private static final Pattern MONTH_DAY_PATTERN =
-            Pattern.compile("\\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\s*(\\d{1,2})(?:st|nd|rd|th)?\\b");
-    private static final Pattern THIS_NEXT_WEEKDAY_PATTERN = Pattern.compile(
-            "\\b(this|next)\\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\\b");
-    private static final Pattern WEEKDAY_PATTERN = Pattern.compile(
-            "\\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\\b");
 
-    /** Range with a meridiem on the second time ("6-8pm") or the first ("6pm-8"). */
-    private static final Pattern RANGE_PM_SECOND =
-            Pattern.compile("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?\\s*(?:-|–|—|to)\\s*(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)\\b");
-    private static final Pattern RANGE_PM_FIRST =
-            Pattern.compile("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)\\s*(?:-|–|—|to)\\s*(\\d{1,2})(?::(\\d{2}))?\\b");
-    /** Bare range, no meridiem at all ("6-8") — read as pm, the usual turf-booking hour. */
-    private static final Pattern RANGE_BARE =
-            Pattern.compile("(\\d{1,2})(?::(\\d{2}))?\\s*(?:-|–|—)\\s*(\\d{1,2})(?::(\\d{2}))?\\b");
-    private static final Pattern SINGLE_MERIDIEM =
-            Pattern.compile("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)\\b");
-    private static final Pattern SINGLE_24H =
-            Pattern.compile("\\b(\\d{1,2}):(\\d{2})\\b");
-    // Hinglish times: "kal subah 6 baje", "shaam 7 baje",
-    // "6 se 8 baje shaam", "6 baje shaam ko".
-    private static final Pattern BAJE_RANGE = Pattern.compile(
-            "(\\d{1,2})(?::(\\d{2}))?\\s*(?:se|-|–|—|to)\\s*(\\d{1,2})(?::(\\d{2}))?\\s*baje"
-                    + "(?:\\s*(subah|shaam|sham|dopahar|raat))?\\b");
-    private static final Pattern BAJE_SINGLE = Pattern.compile(
-            "(?:(subah|shaam|sham|dopahar|raat)\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*baje"
-                    + "(?:\\s*(subah|shaam|sham|dopahar|raat))?(?:\\s+ko)?\\b");
 
-    private static final DateTimeFormatter DATE_FMT =
-            DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.ENGLISH);
-    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
 
     private final WebClient arenaClient;
     private final BookingClient bookingClient;
     private MeterRegistry meterRegistry;
     private StringRedisTemplate redisTemplate;
-    private final ObjectMapper sessionMapper = new ObjectMapper()
-            .findAndRegisterModules()
-            .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     private final Duration arenaCacheTtl;
     private final Duration availabilityCacheTtl;
     private final Duration sessionTtl;
 
-    // Chat memory, keyed by verified user id + frontend session id
-    // (see sessionKey). Redis-backed when available (survives
-    // restarts, shared across instances), in-memory fallback when
-    // Redis is down or absent. Bounded (see remember()).
-    private final ConcurrentHashMap<String, ChatMemory> sessions = new ConcurrentHashMap<>();
+    private final ChatSessionStore sessionStore;
+    private GroqPhraser groqPhraser;
+
+    void setGroqPhraser(GroqPhraser phraser) {
+        this.groqPhraser = phraser;
+    }
 
     // Arena-list cache (60s default): search turns and the
     // named-arena fallback used to re-fetch the same list several
@@ -271,7 +159,7 @@ public class AiRecommendationService {
 
     /** Injectable clock so multi-turn tests can pin "today". */
     private java.util.function.Supplier<java.time.LocalDateTime> nowSupplier =
-            java.time.LocalDateTime::now;
+            () -> java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata"));
 
     void setNowSupplier(java.util.function.Supplier<java.time.LocalDateTime> supplier) {
         this.nowSupplier = supplier;
@@ -287,8 +175,7 @@ public class AiRecommendationService {
                 new SimpleMeterRegistry(), null,
                 Duration.ofSeconds(60), Duration.ofSeconds(10),
                 Duration.ofMinutes(30));
-        // groqApiKey/groqModel params kept so existing config/env
-        // wiring does not break; Groq is no longer called (see above).
+        this.groqPhraser = new GroqPhraser(webClientBuilder, groqApiKey, groqModel);
     }
 
     @Autowired
@@ -307,6 +194,7 @@ public class AiRecommendationService {
                 meterRegistry.getIfAvailable(SimpleMeterRegistry::new),
                 redisTemplate.getIfAvailable(),
                 arenaCacheTtl, availabilityCacheTtl, sessionTtl);
+        this.groqPhraser = new GroqPhraser(webClientBuilder, groqApiKey, groqModel);
     }
 
     private AiRecommendationService(WebClient.Builder webClientBuilder,
@@ -318,6 +206,7 @@ public class AiRecommendationService {
         this.bookingClient = bookingClient;
         this.meterRegistry = meterRegistry;
         this.redisTemplate = redisTemplate;
+        this.sessionStore = new ChatSessionStore(sessionTtl, meterRegistry, redisTemplate);
         this.arenaCacheTtl = arenaCacheTtl;
         this.availabilityCacheTtl = availabilityCacheTtl;
         this.sessionTtl = sessionTtl;
@@ -326,10 +215,12 @@ public class AiRecommendationService {
     // Test hooks (metrics registry / fake Redis).
     void setMeterRegistry(MeterRegistry registry) {
         this.meterRegistry = registry;
+        this.sessionStore.setMeterRegistry(registry);
     }
 
     void setRedisTemplate(StringRedisTemplate template) {
         this.redisTemplate = template;
+        this.sessionStore.setRedisTemplate(template);
     }
 
     MeterRegistry meterRegistry() {
@@ -340,84 +231,16 @@ public class AiRecommendationService {
         meterRegistry.counter(name, tags).increment();
     }
 
-    /** A structured reading of a free-text message. Pure function — unit-testable. */
     public static SearchIntent parseIntent(String message) {
-        String msg = message == null ? "" : message.toLowerCase();
-        String sport = null;
-        // Box cricket is played on the football turf: the turf is
-        // the bookable unit, so "cricket" / "box cricket" maps to
-        // FOOTBALL and box cricket stays a facilities tag (§13 B).
-        // It is NOT a sport of its own — the backend has no CRICKET
-        // enum value, and offering one would 500 (see CHANGES.md §1.5).
-        if (msg.contains("football") || msg.contains("footbal") || msg.contains("futball")
-                || msg.contains("soccer") || msg.contains("turf")
-                || msg.contains("cricket")) {
-            sport = "FOOTBALL";
-        } else if (msg.contains("badminton") || msg.contains("badmintan")
-                || msg.contains("court") || msg.contains("shuttle")) {
-            sport = "BADMINTON";
-        }
-        String city = null;
-        if (msg.contains("varanasi") || msg.contains("banaras")) {
-            city = "Varanasi";
-        } else if (msg.contains("mumbai") || msg.contains("andheri") || msg.contains("bombay")) {
-            city = "Mumbai";
-        } else if (msg.contains("lucknow") || msg.contains("lucknw")
-                || msg.matches(".*\\blko\\b.*")) {
-            city = "Lucknow";
-        } else if (msg.contains("pune") || msg.contains("poona")) {
-            city = "Pune";
-        } else if (msg.contains("bangalore") || msg.contains("banglore")
-                || msg.contains("bengaluru") || msg.matches(".*\\bblr\\b.*")) {
-            city = "Bangalore";
-        }
-        return new SearchIntent(sport, city, parseMaxPrice(msg), parseGroupSize(msg));
+        return IntentParser.parseIntent(message);
     }
 
-    /** "under 800", "max 1k", "800 tak", "1.5k ke andar". Null when none. */
     static Double parseMaxPrice(String msg) {
-        for (Pattern pattern : List.of(MAX_PRICE_PATTERN, MAX_PRICE_HINGLISH_PATTERN)) {
-            Matcher m = pattern.matcher(msg);
-            if (m.find()) {
-                try {
-                    double value = Double.parseDouble(m.group(1));
-                    if (m.group(2) != null) {
-                        value *= 1000;
-                    }
-                    return value;
-                } catch (NumberFormatException ignored) {
-                    // a price we cannot parse is ignored, not fatal
-                }
-            }
-        }
-        return null;
+        return IntentParser.parseMaxPrice(msg);
     }
 
-    /** "for 10 people" / "we are 8" / "group of 12" / "10 of us" / "8 players". Null when none. */
     static Integer parseGroupSize(String msg) {
-        Matcher hinglish = HINGLISH_GROUP_PATTERNS.matcher(msg);
-        if (hinglish.find()) {
-            String n = hinglish.group(1) != null ? hinglish.group(1) : hinglish.group(2);
-            int value = Integer.parseInt(n);
-            if (value >= 1 && value <= 50) {
-                return value;
-            }
-        }
-        for (Pattern p : List.of(GROUP_OF_PATTERN, FOR_N_PEOPLE_PATTERN,
-                WE_ARE_N_PATTERN, N_OF_US_PATTERN, N_PLAYERS_PATTERN)) {
-            Matcher m = p.matcher(msg);
-            if (m.find()) {
-                try {
-                    int n = Integer.parseInt(m.group(1));
-                    if (n >= 1 && n <= 50) {
-                        return n;
-                    }
-                } catch (NumberFormatException ignored) {
-                    // fall through to the next pattern
-                }
-            }
-        }
-        return null;
+        return IntentParser.parseGroupSize(msg);
     }
 
     // ------------------------------------------------------------------
@@ -425,108 +248,20 @@ public class AiRecommendationService {
     // arena's facilities. Pure functions — unit-testable.
     // ------------------------------------------------------------------
 
-    /** The distinct formats an arena lists, smallest first ("6-a-side; 11-a-side" → [6, 11]). */
     static List<Integer> parseFormats(String facilities) {
-        if (facilities == null || facilities.isBlank()) {
-            return List.of();
-        }
-        return FORMAT_PATTERN.matcher(facilities.toLowerCase()).results()
-                .map(m -> Integer.parseInt(m.group(1)))
-                .distinct()
-                .sorted()
-                .toList();
+        return IntentParser.parseFormats(facilities);
     }
 
-    /** Smallest listed format that fits the group, or null when none does. */
     static Integer bestFormatForGroup(List<Integer> formats, int groupSize) {
-        return formats.stream()
-                .filter(f -> f >= groupSize)
-                .min(Integer::compareTo)
-                .orElse(null);
+        return IntentParser.bestFormatForGroup(formats, groupSize);
     }
 
-    /**
-     * Ranks arenas for a group: first the ones with a listed format
-     * big enough (smallest sufficient format first, then cheapest),
-     * then the ones with NO format info at all (cheapest first —
-     * they might fit, we just do not know), last the ones whose
-     * formats are all too small (cheapest first). No arena is ever
-     * dropped — a too-small or unknown arena is still listed, with
-     * the group-size note in the reply saying exactly why it ranks
-     * where it does. Null group size keeps the input order.
-     */
     static List<ArenaSummary> rankForGroup(List<ArenaSummary> arenas, Integer groupSize) {
-        if (groupSize == null || arenas == null) {
-            return arenas == null ? List.of() : arenas;
-        }
-        Comparator<ArenaSummary> byPrice = Comparator.comparingDouble(ArenaSummary::pricePerHour);
-        List<ArenaSummary> fits = new ArrayList<>();
-        List<ArenaSummary> unknown = new ArrayList<>();
-        List<ArenaSummary> tooSmall = new ArrayList<>();
-        for (ArenaSummary arena : arenas) {
-            List<Integer> formats = parseFormats(arena.facilities());
-            if (formats.isEmpty()) {
-                unknown.add(arena);
-            } else if (bestFormatForGroup(formats, groupSize) != null) {
-                fits.add(arena);
-            } else {
-                tooSmall.add(arena);
-            }
-        }
-        fits.sort(Comparator.comparing(
-                (ArenaSummary a) -> bestFormatForGroup(parseFormats(a.facilities()), groupSize))
-                .thenComparing(byPrice));
-        unknown.sort(byPrice);
-        tooSmall.sort(byPrice);
-        List<ArenaSummary> ranked = new ArrayList<>(fits);
-        ranked.addAll(unknown);
-        ranked.addAll(tooSmall);
-        return ranked;
+        return IntentParser.rankForGroup(arenas, groupSize);
     }
 
-    /**
-     * The honest group-size line for the reply. Names the format
-     * that was picked and why; when no arena lists a format, or
-     * none lists one big enough, it says exactly that instead of
-     * guessing a capacity. Null when no group size was given.
-     */
     static String groupSizeNote(SearchIntent intent, List<ArenaSummary> arenas) {
-        if (intent.groupSize() == null) {
-            return null;
-        }
-        int n = intent.groupSize();
-        Integer best = null;
-        String bestArena = null;
-        int biggest = 0;
-        String biggestArena = null;
-        boolean anyFormat = false;
-        for (ArenaSummary arena : arenas) {
-            List<Integer> formats = parseFormats(arena.facilities());
-            if (formats.isEmpty()) {
-                continue;
-            }
-            anyFormat = true;
-            Integer fit = bestFormatForGroup(formats, n);
-            if (fit != null && (best == null || fit < best)) {
-                best = fit;
-                bestArena = arena.name();
-            }
-            int max = formats.get(formats.size() - 1);
-            if (max > biggest) {
-                biggest = max;
-                biggestArena = arena.name();
-            }
-        }
-        if (best != null) {
-            return "For " + n + " people I put the " + best + "-a-side turfs first — "
-                    + bestArena + " lists " + best + "-a-side, which fits " + n + " players.";
-        }
-        if (!anyFormat) {
-            return "None of these arenas list a format (like 6-a-side or 11-a-side), so I can't "
-                    + "tell which one fits " + n + " people — I sorted by price instead.";
-        }
-        return "None of these list a format big enough for " + n + " people — the biggest I found "
-                + "is " + biggest + "-a-side at " + biggestArena + " — so I listed them by price.";
+        return IntentParser.groupSizeNote(intent, arenas);
     }
 
     // ------------------------------------------------------------------
@@ -535,483 +270,65 @@ public class AiRecommendationService {
     // hardcoded: "this Saturday" on Thu 2026-11-12 is Sat 2026-11-14.
     // ------------------------------------------------------------------
 
-    /**
-     * Parses a booking request. {@code isBooking} is true when the
-     * message asks to book/reserve. A missing date or time is NOT
-     * guessed — the caller asks one clarifying question instead.
-     * A date in the past (e.g. "this Monday" said on a Thursday) is
-     * returned as-is so the caller can flag it, not silently moved.
-     */
     public static BookingIntent parseBookingIntent(String message, LocalDate today) {
-        String msg = message == null ? "" : message.toLowerCase();
-        boolean isBooking = msg.contains("book") || msg.contains("reserve")
-                || msg.contains("chahiye") || msg.contains("slot lena");
-        SearchIntent search = parseIntent(message);
-        LocalDate date = parseDate(msg, today);
-        TimeParse time = parseTime(msg);
-        // "tonight" means today evening, even with no other date words.
-        if (date == null && "evening".equals(time.word()) && msg.contains("tonight")) {
-            date = today;
-        }
-        String namedArena = isBooking ? extractArenaName(msg) : null;
-        return new BookingIntent(search, isBooking, date,
-                time.start(), time.end(), time.word(), namedArena, time.invalid());
+        return IntentParser.parseBookingIntent(message, today);
     }
 
-    /** Relative dates, weekday names, ISO and "14 November" dates. Null when none is given. */
     static LocalDate parseDate(String msg, LocalDate today) {
-        Matcher iso = ISO_DATE_PATTERN.matcher(msg);
-        if (iso.find()) {
-            try {
-                return LocalDate.of(Integer.parseInt(iso.group(1)),
-                        Integer.parseInt(iso.group(2)), Integer.parseInt(iso.group(3)));
-            } catch (Exception ignored) {
-                return null;
-            }
-        }
-        Matcher dm = DAY_MONTH_PATTERN.matcher(msg);
-        if (dm.find()) {
-            try {
-                // No year given: next occurrence of that day/month.
-                LocalDate date = LocalDate.of(today.getYear(), monthNumber(dm.group(2)),
-                        Integer.parseInt(dm.group(1)));
-                return date.isBefore(today) ? date.plusYears(1) : date;
-            } catch (Exception ignored) {
-                return null;
-            }
-        }
-        Matcher md = MONTH_DAY_PATTERN.matcher(msg);
-        if (md.find()) {
-            try {
-                LocalDate date = LocalDate.of(today.getYear(), monthNumber(md.group(1)),
-                        Integer.parseInt(md.group(2)));
-                return date.isBefore(today) ? date.plusYears(1) : date;
-            } catch (Exception ignored) {
-                return null;
-            }
-        }
-        // Hinglish relative days. "kal" alone is ambiguous in Hindi
-        // (yesterday/tomorrow); in a booking chat it means tomorrow,
-        // and the summary always prints the resolved date before
-        // any hold is created.
-        if (msg.matches(".*\\b(parso|parson)\\b.*")) {
-            return today.plusDays(2);
-        }
-        if (msg.matches(".*\\bkal\\b.*")) {
-            return today.plusDays(1);
-        }
-        if (msg.matches(".*\\baaj\\b.*")) {
-            return today;
-        }
-        // Tomorrow, however it is typed: "tmrw", "tommorw",
-        // "tommorow", "2moro" and friends are date words, never
-        // arena names (Ajey screenshots, 2026-12-15).
-        if (msg.matches(".*\\b(day after tomorrow|day after tmrw|day after tommorw)\\b.*")) {
-            return today.plusDays(2);
-        }
-        if (msg.matches(".*\\b(tomorrow|tommorow|tommorrow|tomorow|tommorw|tomorrw|tmrw|tmr|tom|2morrow|2moro|2mrw)\\b.*")) {
-            return today.plusDays(1);
-        }
-        if (msg.matches(".*\\b(yesterday|yday|yest)\\b.*")) {
-            return today.minusDays(1);
-        }
-        if (msg.matches(".*\\b(today|tody|2day)\\b.*")) {
-            return today;
-        }
-        // Near-miss spellings of tomorrow/today (edit distance <= 2
-        // on a 5+ letter token): still a date, not a venue name.
-        for (String token : msg.split("[^a-z0-9]+")) {
-            if (token.length() >= 6 && editDistance(token, "tomorrow") <= 2) {
-                return today.plusDays(1);
-            }
-            if (token.length() >= 5 && editDistance(token, "today") <= 1) {
-                return today;
-            }
-        }
-        // Bare ordinal day with no month: "15th", "on the 16th" =
-        // that day this month, or next month if it already passed.
-        Matcher ordinal = Pattern.compile("\\b(\\d{1,2})(?:st|nd|rd|th)\\b").matcher(msg);
-        if (ordinal.find()) {
-            LocalDate date = bareDayOfMonth(Integer.parseInt(ordinal.group(1)), today);
-            if (date != null) {
-                return date;
-            }
-        }
-        Matcher thisNext = THIS_NEXT_WEEKDAY_PATTERN.matcher(msg);
-        if (thisNext.find()) {
-            // "this <day>" = that weekday in the CURRENT week
-            // (Monday–Sunday), which may be in the past — the caller
-            // flags past dates instead of moving them. "next <day>"
-            // is the same weekday one week later.
-            int target = weekdayNumber(thisNext.group(2));
-            LocalDate thisWeek = today.minusDays(today.getDayOfWeek().getValue() - 1)
-                    .plusDays(target - 1);
-            return "next".equals(thisNext.group(1)) ? thisWeek.plusDays(7) : thisWeek;
-        }
-        Matcher hindiDay = Pattern.compile(
-                "\\b(somvar|somvaar|mangalvar|mangalvaar|budhvar|budhvaar|guruvar|guruvaar"
-                        + "|shukravar|shukravaar|shanivar|shanivaar|ravivar|ravivaar)\\b")
-                .matcher(msg);
-        if (hindiDay.find()) {
-            int target = switch (hindiDay.group(1)) {
-                case "somvar", "somvaar" -> DayOfWeek.MONDAY.getValue();
-                case "mangalvar", "mangalvaar" -> DayOfWeek.TUESDAY.getValue();
-                case "budhvar", "budhvaar" -> DayOfWeek.WEDNESDAY.getValue();
-                case "guruvar", "guruvaar" -> DayOfWeek.THURSDAY.getValue();
-                case "shukravar", "shukravaar" -> DayOfWeek.FRIDAY.getValue();
-                case "shanivar", "shanivaar" -> DayOfWeek.SATURDAY.getValue();
-                default -> DayOfWeek.SUNDAY.getValue();
-            };
-            int ahead = (target - today.getDayOfWeek().getValue() + 7) % 7;
-            return today.plusDays(ahead);
-        }
-        Matcher bare = WEEKDAY_PATTERN.matcher(msg);
-        if (bare.find()) {
-            // Bare weekday = the next occurrence on or after today
-            // (today itself when today is that weekday).
-            int target = weekdayNumber(bare.group(1));
-            int ahead = (target - today.getDayOfWeek().getValue() + 7) % 7;
-            return today.plusDays(ahead);
-        }
-        return null;
+        return IntentParser.parseDate(msg, today);
     }
 
-    /**
-     * A bare day-of-month ("15", "15th") resolved to this month, or
-     * next month when that day already passed. Null outside 1-31 or
-     * for impossible days (31 Feb rolls to the next valid month).
-     */
     static LocalDate bareDayOfMonth(int day, LocalDate today) {
-        if (day < 1 || day > 31) {
-            return null;
-        }
-        for (int add = 0; add < 3; add++) {
-            LocalDate month = today.plusMonths(add);
-            if (day <= month.lengthOfMonth()) {
-                LocalDate date = month.withDayOfMonth(day);
-                if (!date.isBefore(today)) {
-                    return date;
-                }
-            }
-        }
-        return null;
+        return IntentParser.bareDayOfMonth(day, today);
     }
 
-    /**
-     * True when a leftover phrase plausibly is an arena-name
-     * attempt. Date/time/sport/city words are never arena names,
-     * so the bot must not say it "couldn't find an arena called
-     * tmrw" — it should ask for the missing slot instead.
-     */
     static boolean isPlausibleArenaName(String named) {
-        if (named == null || named.isBlank() || named.trim().length() < 3) {
-            return false;
-        }
-        java.util.Set<String> notNames = java.util.Set.of(
-                "tomorrow", "tommorow", "tommorrow", "tomorow", "tommorw",
-                "tomorrw", "tmrw", "tmr", "tom", "2morrow", "2moro", "2mrw",
-                "today", "tody", "2day", "yesterday", "yday", "tonight",
-                "kal", "aaj", "parso", "parson", "morning", "afternoon",
-                "evening", "night", "subah", "shaam", "dopahar", "raat",
-                "football", "badminton", "turf", "court", "lucknow",
-                "pune", "bangalore", "bengaluru", "mumbai", "varanasi");
-        for (String token : named.toLowerCase().split("[^a-z0-9]+")) {
-            if (!token.isEmpty() && !notNames.contains(token)) {
-                return true;
-            }
-        }
-        return false;
+        return IntentParser.isPlausibleArenaName(named);
     }
 
     private static int monthNumber(String name) {
-        return switch (name) {
-            case "january", "jan" -> 1;
-            case "february", "feb" -> 2;
-            case "march", "mar" -> 3;
-            case "april", "apr" -> 4;
-            case "may" -> 5;
-            case "june", "jun" -> 6;
-            case "july", "jul" -> 7;
-            case "august", "aug" -> 8;
-            case "september", "sep", "sept" -> 9;
-            case "october", "oct" -> 10;
-            case "november", "nov" -> 11;
-            case "december", "dec" -> 12;
-            default -> throw new IllegalArgumentException("Unknown month: " + name);
-        };
+        return IntentParser.monthNumber(name);
     }
 
     private static int weekdayNumber(String name) {
-        return switch (name) {
-            case "monday", "mon" -> DayOfWeek.MONDAY.getValue();
-            case "tuesday", "tue", "tues" -> DayOfWeek.TUESDAY.getValue();
-            case "wednesday", "wed" -> DayOfWeek.WEDNESDAY.getValue();
-            case "thursday", "thu", "thur", "thurs" -> DayOfWeek.THURSDAY.getValue();
-            case "friday", "fri" -> DayOfWeek.FRIDAY.getValue();
-            case "saturday", "sat" -> DayOfWeek.SATURDAY.getValue();
-            case "sunday", "sun" -> DayOfWeek.SUNDAY.getValue();
-            default -> throw new IllegalArgumentException("Unknown weekday: " + name);
-        };
+        return IntentParser.weekdayNumber(name);
     }
 
-    /**
-     * Times: "6-8pm" → 18:00–20:00, "7pm" → 19:00–20:00 (1 hour),
-     * "19:00" → 19:00–20:00, "6-8" → 18:00–20:00 (bare hours are
-     * read as pm — turf bookings are overwhelmingly evening — and
-     * the reply always prints the 24-hour time so the user can see
-     * the assumption). "morning"/"afternoon"/"evening"/"tonight"
-     * give a word slot, resolved per arena (morning = first slot
-     * after opening). A bare hour with no meridiem ("tomorrow 7")
-     * is NOT guessed — it parses as no time, so the caller asks.
-     * End ≤ start, or a 1-hour slot that would cross midnight, is
-     * invalid rather than silently fixed.
-     */
     static TimeParse parseTime(String msg) {
-        // An ISO date ("2026-11-15") contains "11-15", which looks
-        // like a bare time range — strip dates before parsing times.
-        String t = msg.replaceAll("\\d{4}-\\d{2}-\\d{2}", " ");
-        Matcher bajeRange = BAJE_RANGE.matcher(t);
-        if (bajeRange.find()) {
-            String mer = meridiemFor(bajeRange.group(5));
-            return rangeResult(bajeRange.group(1), bajeRange.group(2), mer,
-                    bajeRange.group(3), bajeRange.group(4), mer);
-        }
-        Matcher baje = BAJE_SINGLE.matcher(t);
-        if (baje.find()) {
-            String word = baje.group(1) != null ? baje.group(1) : baje.group(4);
-            LocalTime start = toTime(baje.group(2), baje.group(3), meridiemFor(word));
-            if (start == null || !start.plusHours(1).isAfter(start)) {
-                return new TimeParse(null, null, null, true);
-            }
-            return new TimeParse(start, start.plusHours(1), null, false);
-        }
-        Matcher range = RANGE_PM_SECOND.matcher(t);
-        if (range.find()) {
-            String mer1 = range.group(3) != null ? range.group(3) : range.group(6);
-            return rangeResult(range.group(1), range.group(2), mer1,
-                    range.group(4), range.group(5), range.group(6));
-        }
-        Matcher rangeFirst = RANGE_PM_FIRST.matcher(t);
-        if (rangeFirst.find()) {
-            return rangeResult(rangeFirst.group(1), rangeFirst.group(2), rangeFirst.group(3),
-                    rangeFirst.group(4), rangeFirst.group(5), rangeFirst.group(3));
-        }
-        Matcher bare = RANGE_BARE.matcher(t);
-        if (bare.find()) {
-            // No meridiem: hours 1–11 are pm, 12–23 are 24-hour as-is.
-            String mer1 = to24Hour(bare.group(1)) < 12 ? "pm" : null;
-            String mer2 = to24Hour(bare.group(3)) < 12 ? "pm" : null;
-            return rangeResult(bare.group(1), bare.group(2), mer1,
-                    bare.group(3), bare.group(4), mer2);
-        }
-        Matcher single = SINGLE_MERIDIEM.matcher(t);
-        if (single.find()) {
-            LocalTime start = toTime(single.group(1), single.group(2), single.group(3));
-            if (start == null) {
-                return new TimeParse(null, null, null, true);
-            }
-            LocalTime end = start.plusHours(1);
-            if (end.isBefore(start)) {
-                // 23:00 + 1h would cross midnight — the booking API
-                // cannot represent end "00:00" after start "23:00".
-                return new TimeParse(null, null, null, true);
-            }
-            return new TimeParse(start, end, null, false);
-        }
-        Matcher single24 = SINGLE_24H.matcher(t);
-        if (single24.find()) {
-            LocalTime start = toTime(single24.group(1), single24.group(2), null);
-            if (start == null) {
-                return new TimeParse(null, null, null, true);
-            }
-            LocalTime end = start.plusHours(1);
-            if (end.isBefore(start)) {
-                return new TimeParse(null, null, null, true);
-            }
-            return new TimeParse(start, end, null, false);
-        }
-        if (msg.contains("morning") || msg.matches(".*\\bsubah\\b.*")) {
-            return new TimeParse(null, null, "morning", false);
-        }
-        if (msg.contains("afternoon") || msg.matches(".*\\bdopahar\\b.*")) {
-            return new TimeParse(null, null, "afternoon", false);
-        }
-        if (msg.contains("evening") || msg.contains("tonight") || msg.contains("night")
-                || msg.matches(".*\\b(shaam|sham|raat)\\b.*")) {
-            return new TimeParse(null, null, "evening", false);
-        }
-        return new TimeParse(null, null, null, false);
+        return IntentParser.parseTime(msg);
     }
 
-    /** Hinglish day-part to am/pm; bare "6 baje" reads as pm (turf hour), summary shows it. */
     private static String meridiemFor(String dayPart) {
-        if (dayPart == null) {
-            return "pm";
-        }
-        return "subah".equals(dayPart) ? "am" : "pm";
+        return IntentParser.meridiemFor(dayPart);
     }
 
     private static TimeParse rangeResult(String h1, String m1, String mer1,
             String h2, String m2, String mer2) {
-        LocalTime start = toTime(h1, m1, mer1);
-        LocalTime end = toTime(h2, m2, mer2);
-        if (start == null || end == null || !end.isAfter(start)) {
-            return new TimeParse(null, null, null, true);
-        }
-        return new TimeParse(start, end, null, false);
+        return IntentParser.rangeResult(h1, m1, mer1, h2, m2, mer2);
     }
 
     private static int to24Hour(String hour) {
-        try {
-            return Integer.parseInt(hour);
-        } catch (NumberFormatException e) {
-            return -1;
-        }
+        return IntentParser.to24Hour(hour);
     }
 
-    /** 12-hour clock with am/pm, or 24-hour when meridiem is null. Null on an impossible value. */
     private static LocalTime toTime(String hour, String minute, String meridiem) {
-        int h = to24Hour(hour);
-        int m = minute == null ? 0 : to24Hour(minute);
-        if (h < 0 || m < 0 || m > 59) {
-            return null;
-        }
-        if (meridiem != null) {
-            if (h < 1 || h > 12) {
-                return null;
-            }
-            h = "am".equals(meridiem) ? h % 12 : h % 12 + 12;
-        } else if (h > 23) {
-            return null;
-        }
-        return LocalTime.of(h, m);
+        return IntentParser.toTime(hour, minute, meridiem);
     }
 
-    /**
-     * The arena name, if the user named one: everything left after
-     * stripping the booking verb, date/time words, price, sport,
-     * city and filler words. "book Athletes Turf tomorrow 7pm" →
-     * "athletes"; "book me the cheapest football turf in Lucknow
-     * this Saturday 6-8pm" → nothing (no name was given).
-     */
     static String extractArenaName(String msg) {
-        String s = msg;
-        s = s.replaceAll("\\d{4}-\\d{2}-\\d{2}", " ");
-        s = s.replaceAll("\\b\\d{1,2}(?:st|nd|rd|th)?\\s*(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\b", " ");
-        s = s.replaceAll("\\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\\s*\\d{1,2}(?:st|nd|rd|th)?\\b", " ");
-        s = s.replaceAll("\\b(day after tomorrow|day after tmrw|tomorrow|tommorow|tommorrow|tomorow|tommorw|tomorrw|tmrw|tmr|tom|2morrow|2moro|2mrw|yesterday|yday|yest|today|tody|2day|tonight|kal|aaj|parso|parson)\\b", " ");
-        s = s.replaceAll("\\b\\d{1,2}(?:st|nd|rd|th)\\b", " ");
-        s = s.replaceAll("\\b(this|next)\\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\\b", " ");
-        s = s.replaceAll("\\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\\b", " ");
-        s = s.replaceAll("\\b\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)?\\s*(?:-|–|—|to)\\s*\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)\\b", " ");
-        s = s.replaceAll("\\b\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)\\b", " ");
-        s = s.replaceAll("\\b\\d{1,2}:\\d{2}\\b", " ");
-        s = s.replaceAll("\\b(morning|afternoon|evening|night|subah|shaam|sham|dopahar|raat|baje)\\b", " ");
-        s = s.replaceAll("\\b\\d{1,2}(?::\\d{2})?\\s*(?:se|-|–|—|to)\\s*\\d{1,2}(?::\\d{2})?\\b", " ");
-        s = s.replaceAll("(?:rs\\.?|inr|₹)?\\s*\\d+(?:\\.\\d+)?k?\\s*(?:tak|ke andar|se kam)\\b", " ");
-        s = s.replaceAll("\\b(?:under|below|less than|max(?:imum)?|budget|upto|up to|within)\\s*(?:rs\\.?|inr|₹)?\\s*\\d+(?:\\.\\d+)?k?\\b", " ");
-        s = s.replaceAll("\\b(book|booking|reserve|reservation|me|a|an|the|cheapest|cheaper|best|rated|nearest|closest|any|please|for|in|on|at|near|find|get|want|need|would|like|to|and|or|of|my|us|slot|slots|football|soccer|turf|turfs|badminton|court|courts|shuttle|cricket|box|ground|grounds|arena|arenas|venue|venues|sports|play|playing|per|hour|hello|hi|hey|namaste|thanks|thank|you|please|pls|show|list|what|about|is|are|where|can|i|timings|timing|hours|open|opening|closing|price|prices|cost|much|how|there|ones|one|option|hrs?|inr|rs\\.?|this|next|mujhe|hum|ham|log|bande|chahiye|kar|karo|karna|kijiye|do|kardo|haan|han|theek|thik|hai|hain|pakka|sabse|sasta|best|wala|wali|mein|par|pe|ko|se|tak|andar|kam|footbal|futball|badmintan|somvar|mangalvar|budhvar|guruvar|shukravar|shanivar|ravivar)\\b", " ");
-        s = s.replaceAll("\\b(varanasi|banaras|mumbai|andheri|bombay|lucknow|lucknw|lko|pune|poona|bangalore|banglore|bengaluru|blr)\\b", " ");
-        s = s.replaceAll("\\b\\d+\\b", " ");
-        s = s.replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
-        return s.isEmpty() ? null : s;
+        return IntentParser.extractArenaName(msg);
     }
 
-    /**
-     * Arenas matching the hint, best first. Exact/substring matches
-     * score highest; typo forms ("nxtgen" for NXT Gen, "primeply"
-     * for PrimePlay) match on compacted names and per-token edit
-     * distance. A clear winner returns alone; close scores return
-     * together so the caller shows numbered choices — a booking is
-     * never guessed between two plausible arenas.
-     */
     static List<ArenaSummary> matchArena(String hint, List<ArenaSummary> arenas) {
-        if (hint == null || hint.isBlank() || arenas == null) {
-            return List.of();
-        }
-        String h = hint.toLowerCase().trim();
-        String hCompact = compactName(h);
-        record Scored(ArenaSummary arena, int score) {
-        }
-        List<Scored> scored = new ArrayList<>();
-        for (ArenaSummary arena : arenas) {
-            String name = arena.name().toLowerCase();
-            String nameCompact = compactName(name);
-            int score = 0;
-            if (name.equals(h) || nameCompact.equals(hCompact)) {
-                score = 100;
-            } else if (name.contains(h) || h.contains(name)
-                    || nameCompact.contains(hCompact) || hCompact.contains(nameCompact)) {
-                score = 90;
-            } else {
-                // Token overlap + fuzzy token match.
-                Set<String> nameTokens = new HashSet<>(List.of(name.split("\\s+")));
-                int matched = 0;
-                for (String token : h.split("\\s+")) {
-                    if (token.length() < 3) {
-                        continue;
-                    }
-                    boolean hit = nameTokens.stream().anyMatch(nt ->
-                            nt.equals(token) || nt.contains(token)
-                                    || (token.contains(nt) && nt.length() >= token.length() - 2)
-                                    || editDistance(token, nt) <= (token.length() >= 8 ? 2 : 1));
-                    if (hit) {
-                        matched++;
-                    }
-                }
-                if (matched > 0) {
-                    score = 50 + matched * 10;
-                } else if (hCompact.length() >= 4
-                        && editDistance(hCompact, nameCompact) <= 2) {
-                    score = 60;
-                }
-            }
-            if (score >= 50) {
-                scored.add(new Scored(arena, score));
-            }
-        }
-        scored.sort(Comparator.comparingInt(Scored::score).reversed()
-                .thenComparing(sc -> sc.arena().name(),
-                        Comparator.nullsLast(String::compareToIgnoreCase)));
-        if (scored.isEmpty()) {
-            return List.of();
-        }
-        int best = scored.get(0).score();
-        // Clear winner (exact name, or well ahead): alone. Equal
-        // substring scores are ambiguous and must show choices.
-        if (scored.size() == 1
-                || (best == 100 && scored.get(1).score() < 100)
-                || best - scored.get(1).score() >= 20) {
-            return List.of(scored.get(0).arena());
-        }
-        return scored.stream()
-                .filter(sc -> best - sc.score() < 20)
-                .map(Scored::arena)
-                .limit(5)
-                .toList();
+        return IntentParser.matchArena(hint, arenas);
     }
 
     private static String compactName(String name) {
-        return name == null ? "" : name.toLowerCase().replaceAll("[^a-z0-9]", "");
+        return IntentParser.compactName(name);
     }
 
-    /** Levenshtein distance, capped inputs (arena names are short). */
     static int editDistance(String a, String b) {
-        int[] prev = new int[b.length() + 1];
-        for (int j = 0; j <= b.length(); j++) {
-            prev[j] = j;
-        }
-        for (int i = 1; i <= a.length(); i++) {
-            int[] cur = new int[b.length() + 1];
-            cur[0] = i;
-            for (int j = 1; j <= b.length(); j++) {
-                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
-                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1),
-                        prev[j - 1] + cost);
-            }
-            prev = cur;
-        }
-        return prev[b.length()];
+        return IntentParser.editDistance(a, b);
     }
 
     // ------------------------------------------------------------------
@@ -1019,78 +336,21 @@ public class AiRecommendationService {
     // ------------------------------------------------------------------
 
     static int toMinutes(LocalTime t) {
-        return t.getHour() * 60 + t.getMinute();
+        return IntentParser.toMinutes(t);
     }
 
-    /** True when [start, end) sits inside opening hours and overlaps no booked interval. */
     public static boolean isSlotFree(List<BookedSlot> booked, LocalTime start, LocalTime end,
             LocalTime open, LocalTime close) {
-        if (start == null || end == null || !end.isAfter(start)) {
-            return false;
-        }
-        if (start.isBefore(open) || end.isAfter(close)) {
-            return false;
-        }
-        for (BookedSlot b : booked) {
-            LocalTime bookedStart = LocalTime.parse(b.startTime(), TIME_FMT);
-            LocalTime bookedEnd = LocalTime.parse(b.endTime(), TIME_FMT);
-            if (bookedStart.isBefore(end) && bookedEnd.isAfter(start)) {
-                return false;
-            }
-        }
-        return true;
+        return IntentParser.isSlotFree(booked, start, end, open, close);
     }
 
-    /**
-     * Resolves "morning"/"afternoon"/"evening" against one arena's
-     * real hours (1-hour slot): morning = first slot after opening,
-     * afternoon = 12:00 (or opening, if later), evening = 18:00 (or
-     * opening, if later). Null when even that 1 hour does not fit
-     * before closing.
-     */
     public static LocalTime[] resolveWordSlot(String word, ArenaSummary arena) {
-        LocalTime open = LocalTime.parse(arena.openTime(), TIME_FMT);
-        LocalTime close = LocalTime.parse(arena.closeTime(), TIME_FMT);
-        LocalTime start = switch (word) {
-            case "morning" -> open;
-            case "afternoon" -> LocalTime.of(12, 0).isBefore(open) ? open : LocalTime.of(12, 0);
-            default -> LocalTime.of(18, 0).isBefore(open) ? open : LocalTime.of(18, 0);
-        };
-        LocalTime end = start.plusHours(1);
-        return end.isAfter(close) ? null : new LocalTime[]{start, end};
+        return IntentParser.resolveWordSlot(word, arena);
     }
 
-    /**
-     * Nearest free hour-aligned slot of the requested length on that
-     * day, closest to the requested start. Ties prefer the later
-     * slot (a user asking for the evening is better served by the
-     * slot after the taken one than the one before it). Null when
-     * the arena has no free slot of that length that day.
-     */
     public static LocalTime findNearestFreeSlot(ArenaSummary arena, List<BookedSlot> booked,
             LocalTime preferredStart, int durationMinutes) {
-        LocalTime open = LocalTime.parse(arena.openTime(), TIME_FMT);
-        LocalTime close = LocalTime.parse(arena.closeTime(), TIME_FMT);
-        LocalTime best = null;
-        long bestScore = Long.MAX_VALUE;
-        // Minute arithmetic, not LocalTime.plus: 23:00 + 1h wraps
-        // to 00:00, which is never after a 23:59 close — that loop
-        // spun forever (found by the "turf tmrw 4 am" eval).
-        for (int startMin = toMinutes(open);
-                startMin + durationMinutes <= toMinutes(close);
-                startMin += 60) {
-            LocalTime start = LocalTime.of(startMin / 60, startMin % 60);
-            LocalTime end = start.plusMinutes(durationMinutes);
-            if (!isSlotFree(booked, start, end, open, close)) {
-                continue;
-            }
-            long score = Math.abs(toMinutes(start) - toMinutes(preferredStart));
-            if (score < bestScore || (score == bestScore && best != null && start.isAfter(best))) {
-                best = start;
-                bestScore = score;
-            }
-        }
-        return best;
+        return IntentParser.findNearestFreeSlot(arena, booked, preferredStart, durationMinutes);
     }
 
     // ------------------------------------------------------------------
@@ -1158,8 +418,7 @@ public class AiRecommendationService {
     }
 
     static boolean isSameAsLastTime(String message) {
-        String msg = message == null ? "" : message.toLowerCase();
-        return SAME_AS_LAST_TIME_PATTERN.matcher(msg).find();
+        return PolicyReplies.isSameAsLastTime(message);
     }
 
     // ------------------------------------------------------------------
@@ -1178,52 +437,8 @@ public class AiRecommendationService {
     // Razorpay refund, settlement time is the bank's, not ours.
     // ------------------------------------------------------------------
 
-    /** The policy answer for this message, or empty if it is not a policy question. Pure. */
     static Optional<String> policyReply(String message) {
-        String msg = message == null ? "" : message.toLowerCase();
-        boolean refund = REFUND_PATTERN.matcher(msg).find();
-        boolean cancel = CANCEL_POLICY_PATTERN.matcher(msg).find();
-        boolean hold = HOLD_PATTERN.matcher(msg).find();
-        boolean payment = PAYMENT_PATTERN.matcher(msg).find();
-        boolean howBooking = HOW_BOOKING_WORKS_PATTERN.matcher(msg).find();
-        if (!refund && !cancel && !hold && !payment && !howBooking) {
-            return Optional.empty();
-        }
-        StringBuilder sb = new StringBuilder();
-        if (howBooking) {
-            sb.append("Here's how booking works: pick an arena and a slot (here in chat, "
-                    + "or with the \"Book a slot\" button on the arena's page) and the slot is "
-                    + "held for you for 15 minutes. Pay from My Bookings within those "
-                    + "15 minutes and the booking is confirmed; if the hold expires unpaid, "
-                    + "the slot is released and you book it again.\n\n");
-        }
-        if (hold && !howBooking) {
-            sb.append("When you book, the slot is held for 15 minutes (status PENDING) — "
-                    + "it is not confirmed yet. Complete the payment from My Bookings "
-                    + "(\"Pay now\") before the hold expires and the booking becomes "
-                    + "CONFIRMED. If the 15 minutes run out unpaid, the hold is cancelled "
-                    + "automatically and the slot is released for others.\n\n");
-        }
-        if (payment) {
-            sb.append("Payment happens from My Bookings: open the held booking and tap "
-                    + "\"Pay now\" — that opens the Razorpay checkout for the booking "
-                    + "amount. Pay within the 15-minute hold and the booking is confirmed "
-                    + "straight away. I can't take payment here in chat.\n\n");
-        }
-        if (cancel || refund) {
-            sb.append("To cancel, go to My Bookings and use the Cancel button on the "
-                    + "booking — I can't cancel it from chat. The button shows your refund "
-                    + "before you confirm.\n\n"
-                    + "Refund policy for a paid booking:\n"
-                    + "- Cancel 12 hours or more before the slot starts: full refund.\n"
-                    + "- Cancel less than 12 hours before the slot starts: 50% refund.\n"
-                    + "- Once the slot has started, the booking can no longer be cancelled "
-                    + "and there is no refund.\n"
-                    + "Cancelling an unpaid hold just frees the slot — nothing was paid, "
-                    + "so there is nothing to refund. Refunds are issued through Razorpay "
-                    + "when you cancel; how long your bank takes to show it is up to them.");
-        }
-        return Optional.of(sb.toString().trim());
+        return PolicyReplies.policyReply(message);
     }
 
     // ------------------------------------------------------------------
@@ -1231,424 +446,70 @@ public class AiRecommendationService {
     // ------------------------------------------------------------------
 
     static boolean wantsBestRated(String message) {
-        return BEST_RATED_PATTERN.matcher(message == null ? "" : message.toLowerCase()).find();
+        return PolicyReplies.wantsBestRated(message);
     }
 
     static boolean wantsCheapest(String message) {
-        return CHEAPEST_PATTERN.matcher(message == null ? "" : message.toLowerCase()).find();
+        return PolicyReplies.wantsCheapest(message);
     }
 
-    /**
-     * Best-rated first: rating descending, ties by review count
-     * descending then price ascending. Arenas with NO rating go
-     * last (unknown is not 0 stars) in price order. Pure.
-     */
     static List<ArenaSummary> rankByRating(List<ArenaSummary> arenas) {
-        List<ArenaSummary> ranked = new ArrayList<>(arenas == null ? List.of() : arenas);
-        ranked.sort(Comparator
-                .comparing((ArenaSummary a) -> a.rating() == null)
-                .thenComparing(Comparator.comparing(
-                        (ArenaSummary a) -> a.rating() == null ? 0.0 : a.rating()).reversed())
-                .thenComparing(Comparator.comparingInt(
-                        (ArenaSummary a) -> a.reviewCount() == null ? 0 : a.reviewCount()).reversed())
-                .thenComparingDouble(ArenaSummary::pricePerHour));
-        return ranked;
+        return PolicyReplies.rankByRating(arenas);
     }
 
-    /** Cheapest first, ties by name so the order is stable. Pure. */
     static List<ArenaSummary> rankByPrice(List<ArenaSummary> arenas) {
-        List<ArenaSummary> ranked = new ArrayList<>(arenas == null ? List.of() : arenas);
-        ranked.sort(Comparator.comparingDouble(ArenaSummary::pricePerHour)
-                .thenComparing(ArenaSummary::name,
-                        Comparator.nullsLast(String::compareToIgnoreCase)));
-        return ranked;
+        return PolicyReplies.rankByPrice(arenas);
     }
 
-    /**
-     * The note naming the order the list is in — and, for
-     * best-rated, admitting when some/all arenas have no rating
-     * instead of implying the order means more than it does.
-     * Null when no ranking was asked for or the list is empty.
-     */
     static String rankingNote(String message, List<ArenaSummary> arenas) {
-        if (arenas == null || arenas.isEmpty()) {
-            return null;
-        }
-        if (wantsBestRated(message)) {
-            long rated = arenas.stream().filter(a -> a.rating() != null).count();
-            if (rated == 0) {
-                return "None of these arenas has a rating yet, so I can't rank them "
-                        + "best-rated — they're listed cheapest first instead.";
-            }
-            String note = "Ranked best-rated first (★ rating, then review count)";
-            if (rated < arenas.size()) {
-                note += "; arenas without a rating are listed last";
-            }
-            return note + ".";
-        }
-        if (wantsCheapest(message)) {
-            return "Ranked cheapest first.";
-        }
-        return null;
+        return PolicyReplies.rankingNote(message, arenas);
     }
 
-    /**
-     * "★ 4.71 (78 reviews)", or null when the arena has no real
-     * rating. Shown exactly as stored (trailing zero trimmed) to
-     * match the frontend card — one-decimal rounding made the two
-     * disagree on 4.85 (Java 4.9 vs JS toFixed 4.8).
-     */
     static String ratingText(ArenaSummary arena) {
-        if (arena == null || arena.rating() == null) {
-            return null;
-        }
-        String value = String.format(Locale.ENGLISH, "%.2f", arena.rating());
-        if (value.endsWith("0")) {
-            value = value.substring(0, value.length() - 1);
-        }
-        String stars = "★ " + value;
-        return arena.reviewCount() != null
-                ? stars + " (" + arena.reviewCount() + " reviews)"
-                : stars;
+        return PolicyReplies.ratingText(arena);
     }
 
-    /**
-     * For an empty search: what DOES exist, from the full real
-     * arena list — cities with the requested sport, sports in the
-     * requested city, or the cheapest real price when a budget
-     * filtered everything out. Built only from {@code all}; empty
-     * string when there is nothing honest to suggest. Pure.
-     */
     static String emptySearchSuggestion(SearchIntent intent, List<ArenaSummary> all) {
-        if (all == null || all.isEmpty()) {
-            return "";
-        }
-        List<String> parts = new ArrayList<>();
-        if (intent.sport() != null) {
-            List<String> cities = all.stream()
-                    .filter(a -> intent.sport().equals(a.sport()) || "BOTH".equals(a.sport()))
-                    .map(ArenaSummary::city)
-                    .filter(Objects::nonNull)
-                    .distinct().sorted().toList();
-            if (!cities.isEmpty()) {
-                parts.add(intent.sport().toLowerCase() + " arenas exist in "
-                        + String.join(", ", cities));
-            }
-        }
-        if (intent.city() != null) {
-            List<String> sports = all.stream()
-                    .filter(a -> intent.city().equalsIgnoreCase(a.city()))
-                    .map(a -> "BOTH".equals(a.sport()) ? "football and badminton"
-                            : a.sport() == null ? null : a.sport().toLowerCase())
-                    .filter(Objects::nonNull)
-                    .distinct().sorted().toList();
-            if (!sports.isEmpty()) {
-                parts.add("in " + intent.city() + " there is " + String.join(", ", sports));
-            }
-        }
-        if (parts.isEmpty() && intent.maxPrice() != null) {
-            double cheapest = all.stream()
-                    .mapToDouble(ArenaSummary::pricePerHour).min().orElse(0);
-            parts.add("the cheapest arena overall is " + money(cheapest) + "/hr");
-        }
-        if (parts.isEmpty()) {
-            List<String> cities = all.stream()
-                    .map(ArenaSummary::city)
-                    .filter(Objects::nonNull)
-                    .distinct().sorted().toList();
-            if (!cities.isEmpty()) {
-                parts.add("arenas exist in " + String.join(", ", cities));
-            }
-        }
-        return parts.isEmpty() ? ""
-                : " Nearest alternative from what we actually have: "
-                        + String.join("; ", parts) + ".";
+        return PolicyReplies.emptySearchSuggestion(intent, all);
     }
-
-    // memoryForInstance/remember touch the map; the static
-    // resolveFollowUp takes the memory as a parameter so tests can
-    // call it without a service instance.
-    //
-    // Session key (2026-12-15): logged-in memory is keyed by the
-    // gateway-verified user id PLUS the frontend's stable session
-    // id, so two tabs/conversations do not stomp each other and a
-    // client can never name another user's key. Logged-out memory
-    // (slots only, never a booking) is keyed by session id alone;
-    // when that session logs in, its slots are adopted into the
-    // user key so "log in first" does not lose the booking.
     static String sessionKey(Long userId, String sessionId) {
-        String sid = sessionId == null ? "" : sessionId.replaceAll("[^A-Za-z0-9-]", "");
-        if (sid.length() > 64) {
-            sid = sid.substring(0, 64);
-        }
-        if (userId != null) {
-            return "user:" + userId + (sid.isEmpty() ? "" : ":" + sid);
-        }
-        return sid.isEmpty() ? null : "anon:" + sid;
-    }
-
-    private ChatMemory memoryForInstance(Long userId) {
-        return memoryForInstance(userId, null);
+        return ChatSessionStore.sessionKey(userId, sessionId);
     }
 
     private ChatMemory memoryForInstance(Long userId, String sessionId) {
-        String key = sessionKey(userId, sessionId);
-        if (key == null) {
-            return null;
-        }
-        ChatMemory memory = sessions.get(key);
-        if (memory == null) {
-            memory = redisGet(key);
-            if (memory != null) {
-                sessions.put(key, memory);
-            }
-        }
-        if (memory == null && userId != null && sessionId != null && !sessionId.isBlank()) {
-            // Adopt slots gathered while logged out in this session.
-            String anonKey = sessionKey(null, sessionId);
-            ChatMemory anon = sessions.remove(anonKey);
-            if (anon == null) {
-                anon = redisGet(anonKey);
-            }
-            if (anon != null) {
-                redisDelete(anonKey);
-                sessions.put(key, anon);
-                redisPut(key, anon);
-                memory = anon;
-            }
-        }
-        return memory;
-    }
-
-    // Redis session store: every operation is best-effort. A dead
-    // Redis logs once per call at warn and the in-memory map keeps
-    // the conversation working on this instance.
-    private ChatMemory redisGet(String key) {
-        if (redisTemplate == null || key == null) {
-            return null;
-        }
-        try {
-            String json = redisTemplate.opsForValue().get("arena:ai:session:" + key);
-            if (json == null) {
-                return null;
-            }
-            count("arena.ai.session.redis_hits");
-            return sessionMapper.readValue(json, ChatMemory.class);
-        } catch (Exception e) {
-            log.warn("Redis session read failed, using memory: {}", e.getMessage());
-            count("arena.ai.session.redis_errors");
-            return null;
-        }
-    }
-
-    private void redisPut(String key, ChatMemory memory) {
-        if (redisTemplate == null || key == null) {
-            return;
-        }
-        try {
-            redisTemplate.opsForValue().set("arena:ai:session:" + key,
-                    sessionMapper.writeValueAsString(memory), sessionTtl);
-        } catch (Exception e) {
-            log.warn("Redis session write failed, memory only: {}", e.getMessage());
-            count("arena.ai.session.redis_errors");
-        }
-    }
-
-    private void redisDelete(String key) {
-        if (redisTemplate == null || key == null) {
-            return;
-        }
-        try {
-            redisTemplate.delete("arena:ai:session:" + key);
-        } catch (Exception e) {
-            log.warn("Redis session delete failed: {}", e.getMessage());
-        }
-    }
-
-    private void remember(Long userId, SearchIntent intent, List<ArenaSummary> arenas) {
-        remember(sessionKey(userId, null), intent, arenas, null);
+        return sessionStore.memoryForInstance(userId, sessionId);
     }
 
     private void remember(String key, SearchIntent intent, List<ArenaSummary> arenas,
             BookingSlots slots) {
-        if (key == null) {
-            return;
-        }
-        // Bounded, best-effort memory: drop entries older than the
-        // session TTL once the map grows, never past 1000 sessions.
-        if (sessions.size() >= 1000) {
-            Instant cutoff = Instant.now().minus(sessionTtl);
-            sessions.entrySet().removeIf(e -> e.getValue().updatedAt().isBefore(cutoff));
-            if (sessions.size() >= 1000) {
-                sessions.clear();
-            }
-        }
-        BookingSlots keep = slots;
-        if (keep == null) {
-            ChatMemory old = sessions.get(key);
-            keep = old == null ? BookingSlots.empty() : old.slots();
-        }
-        ChatMemory memory = new ChatMemory(intent,
-                arenas == null ? List.of() : List.copyOf(arenas), keep, Instant.now());
-        sessions.put(key, memory);
-        redisPut(key, memory);
+        sessionStore.remember(key, intent, arenas, slots);
     }
 
-    /**
-     * Merges a freshly parsed intent with the user's remembered
-     * one. Pure function. {@code noContextReply} is non-null only
-     * when the message is a bare follow-up with nothing to build
-     * on — the caller returns it verbatim.
-     */
     static ResolvedIntent resolveFollowUp(String message, SearchIntent parsed, ChatMemory memory) {
-        String msg = message == null ? "" : message.toLowerCase();
-        boolean bareFollowUp = parsed.sport() == null && parsed.city() == null
-                && parsed.maxPrice() == null && parsed.groupSize() == null
-                && BARE_FOLLOW_UP_PATTERN.matcher(msg).find();
-        if (bareFollowUp && memory == null) {
-            return new ResolvedIntent(parsed, null,
-                    "I don't have a previous search to build on yet — tell me what you're "
-                            + "looking for, for example \"football turf in Lucknow under 600\".");
-        }
-        if (memory == null) {
-            return new ResolvedIntent(parsed, null, null);
-        }
-        SearchIntent remembered = memory.intent();
-        boolean cheaper = msg.contains("cheaper");
-        Double maxPrice = parsed.maxPrice();
-        String note = null;
-        if (cheaper && maxPrice == null && memory.arenas() != null && !memory.arenas().isEmpty()) {
-            double cheapest = memory.arenas().stream()
-                    .mapToDouble(ArenaSummary::pricePerHour).min().orElse(0);
-            // Strictly cheaper than the cheapest shown before.
-            maxPrice = Math.max(0, cheapest - 1);
-            note = "Cheaper than the " + money(cheapest) + " I showed you before";
-        } else if (cheaper && maxPrice == null) {
-            return new ResolvedIntent(parsed, null,
-                    "I don't have a previous list to find cheaper options from — tell me the "
-                            + "sport and city, for example \"football turf in Lucknow under 600\".");
-        }
-        String sport = parsed.sport() != null ? parsed.sport() : remembered.sport();
-        String city = parsed.city() != null ? parsed.city() : remembered.city();
-        if (maxPrice == null) {
-            maxPrice = remembered.maxPrice();
-        }
-        Integer groupSize = parsed.groupSize() != null ? parsed.groupSize() : remembered.groupSize();
-        SearchIntent effective = new SearchIntent(sport, city, maxPrice, groupSize);
-        // Only claim "same search as before" when something was
-        // actually inherited from memory — a fresh, complete
-        // message is not a follow-up even when memory exists.
-        boolean inherited = (parsed.sport() == null && remembered.sport() != null)
-                || (parsed.city() == null && remembered.city() != null)
-                || (parsed.maxPrice() == null && remembered.maxPrice() != null)
-                || (parsed.groupSize() == null && remembered.groupSize() != null);
-        if (note == null && inherited) {
-            StringBuilder nb = new StringBuilder("Same search as before");
-            if (sport != null) {
-                nb.append(" — ").append(sport.toLowerCase());
-            }
-            if (city != null) {
-                nb.append(" in ").append(city);
-            }
-            note = nb.toString();
-        }
-        return new ResolvedIntent(effective, note, null);
+        return ChatSessionStore.resolveFollowUp(message, parsed, memory);
     }
 
-    /**
-     * A booking intent inherits every slot it does not name itself
-     * from session memory — sport/city/budget AND date, time and
-     * arena (2026-12-15: "book for 6 am 15 dec" then "Lucknow,
-     * football, NXT Gen" must keep the date and time). New values
-     * in the message always win over remembered ones.
-     */
     static BookingIntent mergeBookingWithMemory(BookingIntent bi, ChatMemory memory) {
-        if (memory == null) {
-            return bi;
-        }
-        SearchIntent remembered = memory.intent();
-        BookingSlots slots = memory.slots() == null ? BookingSlots.empty() : memory.slots();
-        SearchIntent search = bi.search();
-        String sport = search.sport() != null ? search.sport()
-                : slots.sport() != null ? slots.sport()
-                : remembered == null ? null : remembered.sport();
-        String city = search.city() != null ? search.city()
-                : slots.city() != null ? slots.city()
-                : remembered == null ? null : remembered.city();
-        Double maxPrice = search.maxPrice() != null ? search.maxPrice()
-                : slots.maxPrice() != null ? slots.maxPrice()
-                : remembered == null ? null : remembered.maxPrice();
-        Integer groupSize = search.groupSize() != null ? search.groupSize()
-                : slots.groupSize() != null ? slots.groupSize()
-                : remembered == null ? null : remembered.groupSize();
-        LocalDate date = bi.date() != null ? bi.date() : slots.date();
-        LocalTime start = bi.startTime() != null ? bi.startTime() : slots.startTime();
-        LocalTime end = bi.endTime() != null ? bi.endTime() : slots.endTime();
-        String timeWord = bi.startTime() != null ? null
-                : bi.timeWord() != null ? bi.timeWord() : slots.timeWord();
-        String namedArena = bi.namedArena() != null ? bi.namedArena()
-                : slots.arena() != null ? slots.arena().name() : slots.namedArena();
-        return new BookingIntent(new SearchIntent(sport, city, maxPrice, groupSize),
-                bi.isBooking(), date, start, end, timeWord, namedArena, bi.invalidTime());
+        return ChatSessionStore.mergeBookingWithMemory(bi, memory);
     }
 
     static boolean isConfirmation(String message) {
-        String msg = message == null ? "" : message.trim().toLowerCase();
-        return CONFIRM_PATTERN.matcher(msg).matches();
+        return ChatSessionStore.isConfirmation(message);
     }
 
-    /** 1-based pick from a numbered list, or null. */
     static Integer parseChoice(String message) {
-        Matcher m = CHOICE_PATTERN.matcher(
-                message == null ? "" : message.trim().toLowerCase());
-        return m.matches() ? Integer.parseInt(m.group(1)) : null;
+        return ChatSessionStore.parseChoice(message);
     }
 
-    /**
-     * Plain-text guard for every reply: no markdown bold, no table
-     * pipes, no emoji — chat bubbles render text literally, so a
-     * markdown table arrives as raw "|" lines (screenshot bug).
-     * The deterministic engine owns every reply now; this is the
-     * belt-and-braces if any path ever produces markup again.
-     */
+    static Optional<BookingClient.PastBooking> mostRecentBooking(
+            List<BookingClient.PastBooking> bookings) {
+        return ChatSessionStore.mostRecentBooking(bookings);
+    }
+
     static String cleanReply(String text) {
-        if (text == null) {
-            return "";
-        }
-        StringBuilder out = new StringBuilder();
-        for (String line : text.split("\n")) {
-            String cleaned = line.replace("**", "").replace("__", "").trim();
-            if (cleaned.matches("[|:\\- ]+") && cleaned.contains("-")) {
-                continue; // markdown table separator row
-            }
-            if (cleaned.startsWith("|") && cleaned.endsWith("|")) {
-                cleaned = cleaned.substring(1, cleaned.length() - 1)
-                        .replace("|", " - ").replaceAll("\\s+", " ").trim();
-            }
-            cleaned = cleaned.replaceAll(
-                    "[\\uD83C-\\uDBFF][\\uDC00-\\uDFFF]|[\\u2600-\\u27BF\\uFE0F]", "")
-                    .replaceAll(" {2,}", " ").trim();
-            out.append(cleaned).append("\n");
-        }
-        return out.toString().replaceAll("\n{3,}", "\n\n").trim();
+        return ReplyFormatter.cleanReply(text);
     }
 
-    /** The user's most recent booking: latest date, then highest id. Empty when none. */
-    static Optional<BookingClient.PastBooking> mostRecentBooking(List<BookingClient.PastBooking> bookings) {
-        if (bookings == null) {
-            return Optional.empty();
-        }
-        return bookings.stream()
-                .filter(b -> b.date() != null)
-                .max(Comparator.comparing((BookingClient.PastBooking b) -> {
-                    try {
-                        return LocalDate.parse(b.date());
-                    } catch (Exception e) {
-                        return LocalDate.MIN;
-                    }
-                }).thenComparing(BookingClient.PastBooking::id,
-                        Comparator.nullsLast(Long::compareTo)));
-    }
 
     // ------------------------------------------------------------------
     // The answer path.
@@ -1678,7 +539,7 @@ public class AiRecommendationService {
         count("arena.ai.chat.requests", "intent", intent);
         Timer.Sample sample = Timer.start(meterRegistry);
         return answerInternal(message, userId, sessionId)
-                .map(a -> new Answer(cleanReply(a.text()), true))
+                .map(a -> new Answer(cleanReply(a.text()), a.fallback()))
                 .doFinally(signal -> sample.stop(Timer.builder("arena.ai.chat.latency")
                         .tag("intent", intent)
                         .description("Chat reply latency by intent")
@@ -1700,7 +561,7 @@ public class AiRecommendationService {
         if (isSameAsLastTime(message)) {
             return "same_as_last";
         }
-        BookingIntent parsed = parseBookingIntent(message, LocalDate.now());
+        BookingIntent parsed = parseBookingIntent(message, LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")));
         if (parsed.isBooking() || parsed.date() != null || parsed.startTime() != null) {
             return "booking";
         }
@@ -1896,42 +757,12 @@ public class AiRecommendationService {
         return new SearchIntent(s.sport(), s.city(), s.maxPrice(), s.groupSize());
     }
 
-    /** "Got it: NXT Gen Arena, Monday 15 December 2026, 06:00-07:00. " */
     static String knownSummary(BookingSlots s) {
-        List<String> parts = new ArrayList<>();
-        if (s.arena() != null) {
-            parts.add(s.arena().name());
-        } else if (s.sport() != null || s.city() != null) {
-            parts.add((s.sport() == null ? "" : s.sport().toLowerCase() + " ")
-                    + (s.city() == null ? "" : "in " + s.city()));
-        }
-        if (s.date() != null) {
-            parts.add(formatDate(s.date()));
-        }
-        if (s.startTime() != null) {
-            parts.add(formatSlot(s.startTime(), s.endTime()));
-        } else if (s.timeWord() != null) {
-            parts.add(s.timeWord());
-        }
-        return parts.isEmpty() ? "" : "Got it: " + String.join(", ", parts).trim() + ". ";
+        return ReplyFormatter.knownSummary(s);
     }
 
-    /** Asks only for slots not yet known. */
     static String askMissing(BookingSlots s) {
-        List<String> missing = new ArrayList<>();
-        if (s.arena() == null && s.sport() == null && s.city() == null) {
-            missing.add("a sport and city (for example, football in Lucknow)");
-        }
-        if (s.date() == null) {
-            missing.add("a day (for example, tomorrow, or 15 Dec)");
-        }
-        if (s.startTime() == null && s.timeWord() == null) {
-            missing.add("a time (for example, 6am, or 6-8pm)");
-        }
-        if (missing.isEmpty()) {
-            return knownSummary(s) + "Reply \"book\" to confirm.";
-        }
-        return knownSummary(s) + "I still need " + String.join("; ", missing) + ".";
+        return ReplyFormatter.askMissing(s);
     }
 
     /**
@@ -2032,20 +863,7 @@ public class AiRecommendationService {
     }
 
     static String numberedList(List<ArenaSummary> arenas) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < arenas.size(); i++) {
-            ArenaSummary a = arenas.get(i);
-            sb.append(i + 1).append(". ").append(a.name())
-                    .append(" (").append(a.sport().toLowerCase()).append(", ")
-                    .append(a.city()).append(") - ").append(money(a.pricePerHour()))
-                    .append("/hr, open ").append(a.openTime()).append("-").append(a.closeTime());
-            String rating = ratingText(a);
-            if (rating != null) {
-                sb.append(", ").append(rating);
-            }
-            sb.append("\n");
-        }
-        return sb.toString().trim();
+        return ReplyFormatter.numberedList(arenas);
     }
 
     /** Arena pinned: ask remaining slots, or availability-checked summary. */
@@ -2152,8 +970,14 @@ public class AiRecommendationService {
                                         formatLocalReply(intent, arenas, context)
                                                 + emptySearchSuggestion(intent, all), true));
                     }
-                    return Mono.just(new Answer(
-                            formatLocalReply(intent, arenas, context), true));
+                    String deterministic = formatLocalReply(intent, arenas, context);
+                    if (groqPhraser == null) {
+                        return Mono.just(new Answer(deterministic, true));
+                    }
+                    return groqPhraser.phrase(message, deterministic)
+                            .map(phrased -> phrased
+                                    .map(text -> new Answer(text, false))
+                                    .orElseGet(() -> new Answer(deterministic, true)));
                 })
                 .onErrorResume(e -> {
                     recordFallback("arena_lookup_error");
@@ -2242,44 +1066,13 @@ public class AiRecommendationService {
         availabilityCache.remove(arenaId + ":" + date);
     }
 
-    /** Local reply built only from real arenas — never invented ones. Pure function. */
     public static String formatLocalReply(SearchIntent intent, List<ArenaSummary> arenas) {
-        return formatLocalReply(intent, arenas, null);
+        return ReplyFormatter.formatLocalReply(intent, arenas);
     }
 
-    /**
-     * Same reply, with the follow-up context line first when the
-     * message inherited anything from the last search ("Same
-     * search as before — football in Lucknow"), and the honest
-     * group-size line when a group size was given. Both lines are
-     * built only from real data.
-     */
     public static String formatLocalReply(SearchIntent intent, List<ArenaSummary> arenas,
             String contextNote) {
-        StringBuilder sb = new StringBuilder();
-        if (contextNote != null) {
-            sb.append(contextNote).append("\n\n");
-        }
-        if (arenas == null || arenas.isEmpty()) {
-            sb.append("I couldn't find a matching arena right now. ");
-            if (intent.sport() != null) {
-                sb.append("I looked for ").append(intent.sport().toLowerCase()).append(" ");
-            }
-            if (intent.city() != null) {
-                sb.append("in ").append(intent.city()).append(" ");
-            }
-            sb.append("— try a different sport or city, or check the Discover page for the full list.");
-            return sb.toString();
-        }
-        sb.append("Here is what I found for you:\n\n");
-        sb.append(numberedList(arenas));
-        String groupNote = groupSizeNote(intent, arenas);
-        if (groupNote != null) {
-            sb.append("\n\n").append(groupNote);
-        }
-        sb.append("\n\nReply with a number to pick one, then tell me a date "
-                + "and time and I can hold the slot for you.");
-        return sb.toString();
+        return ReplyFormatter.formatLocalReply(intent, arenas, contextNote);
     }
 
     /** One arena by id, from the Arena Service (empty on 404 or any failure — never invented). */
@@ -2549,7 +1342,7 @@ public class AiRecommendationService {
 
     /** One arena's slot check: resolve the time, fetch real bookings, test the slot. */
     private Mono<SlotCheck> checkSlot(ArenaSummary arena, BookingIntent bi) {
-        LocalTime open = LocalTime.parse(arena.openTime(), TIME_FMT);
+        LocalTime open = LocalTime.parse(arena.openTime(), ReplyFormatter.TIME_FMT);
         if (bi.timeWord() != null) {
             LocalTime[] wordSlot = resolveWordSlot(bi.timeWord(), arena);
             if (wordSlot == null) {
@@ -2571,8 +1364,8 @@ public class AiRecommendationService {
 
     private Mono<SlotCheck> checkFixedSlot(ArenaSummary arena, BookingIntent bi,
             LocalTime start, LocalTime end) {
-        LocalTime open = LocalTime.parse(arena.openTime(), TIME_FMT);
-        LocalTime close = LocalTime.parse(arena.closeTime(), TIME_FMT);
+        LocalTime open = LocalTime.parse(arena.openTime(), ReplyFormatter.TIME_FMT);
+        LocalTime close = LocalTime.parse(arena.closeTime(), ReplyFormatter.TIME_FMT);
         int durationMinutes = (int) Duration.between(start, end).toMinutes();
         return bookedSlotsCached(arena.id(), bi.date())
                 .map(booked -> {
@@ -2692,54 +1485,28 @@ public class AiRecommendationService {
     }
 
     private static String wordExplanation(String word) {
-        return switch (word) {
-            case "morning" -> ", the first slot after opening";
-            case "afternoon" -> ", from 12:00";
-            default -> ", from 18:00";
-        };
+        return ReplyFormatter.wordExplanation(word);
     }
 
     static String formatDate(LocalDate date) {
-        return date.format(DATE_FMT);
+        return ReplyFormatter.formatDate(date);
     }
 
-    /** The reply after a booking is really created. The status comes
-     *  from the Booking Service's own response (CreatedBooking.status),
-     *  never invented here — so the user sees the booking's actual
-     *  state and can check it under My Bookings. A null status is
-     *  omitted rather than printed as "null". (§13 D)
-     *
-     *  Since slice 1 a new booking is a PENDING hold, not a
-     *  confirmation: the reply says the slot is HELD for 15 minutes
-     *  and the user must pay from My Bookings to confirm it. It never
-     *  says "Booked!" — claiming a booking before payment would be
-     *  the AI bypassing payment. */
     static String bookingConfirmationReply(ArenaSummary arena, BookingIntent bi,
             SlotCheck check, BookingClient.CreatedBooking created, double total) {
-        String status = created.status() == null ? "" : ", status " + created.status();
-        return "Held for you! " + arena.name() + " on " + formatDate(bi.date()) + ", "
-                + formatSlot(check.start(), check.end()) + " — "
-                + money(created.totalPrice() == null ? total : created.totalPrice())
-                + " (booking #" + created.id() + status + "). The slot is held for "
-                + "15 minutes — please complete the payment from My Bookings to confirm it. "
-                + "If the hold expires before you pay, the slot is released and you'll "
-                + "need to book it again.";
+        return ReplyFormatter.bookingConfirmationReply(arena, bi, check, created, total);
     }
 
     static String formatSlot(LocalTime start, LocalTime end) {
-        return start.format(TIME_FMT) + "-" + end.format(TIME_FMT);
+        return ReplyFormatter.formatSlot(start, end);
     }
 
     static String money(double value) {
-        if (value == Math.floor(value)) {
-            return "₹" + (long) value;
-        }
-        return "₹" + String.format(Locale.ENGLISH, "%.2f", value);
+        return ReplyFormatter.money(value);
     }
 
     static double totalPrice(ArenaSummary arena, LocalTime start, LocalTime end) {
-        double hours = Duration.between(start, end).toMinutes() / 60.0;
-        return Math.round(arena.pricePerHour() * hours * 100.0) / 100.0;
+        return ReplyFormatter.totalPrice(arena, start, end);
     }
 
     public record SearchIntent(String sport, String city, Double maxPrice, Integer groupSize) {

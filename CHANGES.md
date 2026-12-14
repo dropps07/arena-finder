@@ -1,3 +1,24 @@
+# External-review fixes C — AI refactor, Groq, README, licence (2026-12-15)
+
+- **AI service split:** the ~2,800-line AiRecommendationService is now orchestration plus IntentParser, PolicyReplies, ReplyFormatter, ChatSessionStore and GroqPhraser components (delegating facade keeps the public API; 58/58 eval flows unchanged).
+- **Groq wired honestly:** with a key configured, Groq rephrases search replies only — validated that every price/rating/number survives, plain text enforced, 3s timeout, deterministic fallback. Booking/policy/state never reach the LLM. Without a key, fully deterministic.
+- **README** updated to match (anonymous chat curl works via optional-auth, Groq scope stated, test count, licence) and **MIT LICENSE** added.
+
+# External-review fixes B — gateway/auth/timezone (2026-12-15)
+
+- **JWT secret:** public compose fallback removed; compose refuses to start without `JWT_SECRET`, app config has no default, and the old fallback value is on the forbidden-secrets list in both auth-service and gateway.
+- **Timezone:** `TZ=Asia/Kolkata` on every compose service (booking logic also uses an IST Clock — see fixes A).
+- **Login rate limit behind Caddy:** `X-Forwarded-For` honoured only from configured trusted proxies (`TRUSTED_PROXIES`, set to the compose network in prod); direct clients cannot spoof it. Per-client login buckets in production.
+- **AI chat auth:** `POST /ai/chat` is optional-auth at the gateway — anonymous describe-only, valid token carries identity for booking, identity headers stripped when anonymous.
+
+# External-review fixes A — booking/payment correctness (2026-12-15)
+
+- **Late capture auto-refund:** payment completing after hold expiry (verify or webhook) now refunds in full automatically, idempotently, records REFUNDED state and publishes the refund event. Money is never kept without a booking.
+- **IST clock:** booking/payment wall-clock logic uses an injected `Clock` in Asia/Kolkata (refund windows, holds, past-slot checks), not container-local time.
+- **Concurrent cancels:** booking row lock (`SELECT ... FOR UPDATE`) serialises cancel/confirm/webhook transitions; refund carries a stable idempotency reference; a second cancel returns the existing result with no second refund. Proven by a real-DB race test.
+- **Closed venue / past slot:** create rejects slots outside arena open/close hours and slots already started (IST).
+- **Availability includes live holds:** held slots no longer show as free; expired holds still block nothing.
+
 # CHANGES — SWE-intern hardening pass (2026-11-11)
 
 Everything below was done locally in this checkout. **Nothing was pushed

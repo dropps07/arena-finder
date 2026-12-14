@@ -113,7 +113,7 @@
                                  that cryptic error. Use Java 21, e.g.:
                                  export JAVA_HOME=$(/usr/libexec/java_home -v 21) -->
                             <requireJavaVersion>
-                                <version>[21,22)</version>
+                                <version>[21,23)</version>
                                 <message>This project needs JDK 21 to build and test. You are running ${java.version}. Install Temurin 21 (brew install --cask temurin@21) and set JAVA_HOME to it, e.g. export JAVA_HOME=$(/usr/libexec/java_home -v 21).</message>
                             </requireJavaVersion>
                         </rules>
