@@ -1,28 +1,54 @@
 spring:
   application:
     name: ai-service
+  # Chat session memory in Redis (shared across restarts/instances),
+  # with in-memory fallback when Redis is down. Short timeouts so a
+  # dead Redis never stalls a chat reply.
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms
+      lettuce:
+        shutdown-timeout: 100ms
 
 server:
   port: ${SERVER_PORT:8085}
 
-# Groq (optional, free tier): if GROQ_API_KEY is unset, the service
-# answers with the local engine only — it never fails for lack of a key.
-# GROQ_MODEL default is openai/gpt-oss-20b. llama-3.1-8b-instant was
-# retired by Groq on 2026-08-16 for free/dev tiers (404 model_not_found);
-# Groq names openai/gpt-oss-20b as its replacement.
+# Groq is no longer in the chat path (2026-12-15): one deterministic
+# engine owns state, booking and policy. Config kept so existing
+# env wiring does not break.
 groq:
   model: ${GROQ_MODEL:openai/gpt-oss-20b}
 
-# Arena Service — the AI reads real arenas through this REST API.
 arena-service:
   url: ${ARENA_SERVICE_URL:http://localhost:8082}
 
-# Booking Service — the AI checks real slot availability and creates
-# real bookings through this REST API (CHANGES.md §13). It never
-# touches the booking database.
 booking-service:
   url: ${BOOKING_SERVICE_URL:http://localhost:8083}
 
+ai:
+  arena-cache-ttl: ${AI_ARENA_CACHE_TTL:PT60S}
+  availability-cache-ttl: ${AI_AVAILABILITY_CACHE_TTL:PT10S}
+  session-ttl: ${AI_SESSION_TTL:PT30M}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # health/info/metrics only — never env/beans/heapdump.
+        # Metrics are not routed through the gateway; scrape them
+        # on the service port / internal network only.
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: false
+
 logging:
   level:
-    com.arenafinder: DEBUG
+    com.arenafinder: ${LOG_LEVEL:INFO}

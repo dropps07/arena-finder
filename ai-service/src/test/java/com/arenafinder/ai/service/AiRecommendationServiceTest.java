@@ -99,7 +99,8 @@ class AiRecommendationServiceTest {
         String reply = AiRecommendationService.formatLocalReply(
                 new SearchIntent("FOOTBALL", "Varanasi", null, null), arenas);
 
-        assertThat(reply).contains("Sunrise Turf", "Smash Court", "500.0", "06:00");
+        assertThat(reply).contains("1. Sunrise Turf", "2. Smash Court", "₹500/hr", "06:00");
+        assertThat(reply).doesNotContain("**", "|");
     }
 
     @Test
@@ -594,7 +595,7 @@ class AiRecommendationServiceTest {
     }
 
     @Test
-    @DisplayName("A booking inherits sport/city from memory, never the date")
+    @DisplayName("A booking inherits sport/city/date/time from session slots")
     void mergeBookingWithMemory_fillsSportCityOnly() {
         BookingIntent booking = AiRecommendationService.parseBookingIntent(
                 "book the cheapest turf tomorrow 7pm", THURSDAY);
@@ -607,7 +608,6 @@ class AiRecommendationServiceTest {
 
         assertThat(merged.search().sport()).isEqualTo("FOOTBALL");
         assertThat(merged.search().city()).isEqualTo("Lucknow");
-        // The date still comes from the message, not from memory.
         assertThat(merged.date()).isEqualTo(LocalDate.of(2026, 11, 13));
         assertThat(merged.startTime()).isEqualTo(LocalTime.of(19, 0));
         assertThat(merged.namedArena()).isNull();
@@ -618,24 +618,29 @@ class AiRecommendationServiceTest {
     }
 
     @Test
-    @DisplayName("Booking confirmation names the booking's real status (§13 D)")
-    void bookingConfirmationReply_includesRealStatus() {
+    @DisplayName("Booking confirmation says the slot is HELD for payment, never 'booked'")
+    void bookingConfirmationReply_holdNotBooked() {
         AiRecommendationService.ArenaSummary arena = turf(1L, "Forza Football", 450.0, null);
         BookingIntent booking = AiRecommendationService.parseBookingIntent(
                 "book forza football tomorrow 7pm", THURSDAY);
         AiRecommendationService.SlotCheck check = new AiRecommendationService.SlotCheck(
                 arena, LocalTime.of(19, 0), LocalTime.of(20, 0), true, false, false, null, null);
+        // Since slice 1 a new booking is a PENDING hold: status
+        // PENDING, paymentStatus UNPAID, hold until 15 minutes out.
         BookingClient.CreatedBooking created = new BookingClient.CreatedBooking(
                 42L, 1L, 7L, "2026-11-13",
-                "19:00", "20:00", "CONFIRMED", 450.0);
+                "19:00", "20:00", "PENDING", 450.0, "UNPAID", null);
 
         String reply = AiRecommendationService.bookingConfirmationReply(
                 arena, booking, check, created, 450.0);
 
-        assertThat(reply).contains("Booked! Forza Football");
+        assertThat(reply).contains("Held for you! Forza Football");
         assertThat(reply).contains("booking #42");
-        assertThat(reply).contains("status CONFIRMED");
+        assertThat(reply).contains("status PENDING");
         assertThat(reply).contains("₹450");
+        assertThat(reply).contains("held for 15 minutes");
+        assertThat(reply).contains("My Bookings");
+        assertThat(reply).doesNotContain("Booked!");
     }
 
     @Test
@@ -648,13 +653,288 @@ class AiRecommendationServiceTest {
                 arena, LocalTime.of(19, 0), LocalTime.of(20, 0), true, false, false, null, null);
         BookingClient.CreatedBooking created = new BookingClient.CreatedBooking(
                 42L, 1L, 7L, "2026-11-13",
-                "19:00", "20:00", null, 450.0);
+                "19:00", "20:00", null, 450.0, "UNPAID", null);
 
         String reply = AiRecommendationService.bookingConfirmationReply(
                 arena, booking, check, created, 450.0);
 
         assertThat(reply).contains("booking #42");
+        assertThat(reply).contains("Held for you!");
         assertThat(reply).doesNotContain("null");
         assertThat(reply).doesNotContain("status");
     }
+
+    // ------------------------------------------------------------------
+    // Policy answers, rating, ranking, empty-search alternatives
+    // (2026-12-15). Policy replies are deterministic — the exact
+    // server rules, never an LLM paraphrase.
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Refund policy question gets the exact 12h rule")
+    void policyReply_refund_exactRules() {
+        String reply = AiRecommendationService.policyReply(
+                "What is your refund policy?").orElseThrow();
+
+        assertThat(reply).contains("12 hours or more", "full refund");
+        assertThat(reply).contains("less than 12 hours", "50% refund");
+        assertThat(reply).contains("can no longer be cancelled", "no refund");
+        assertThat(reply).contains("My Bookings");
+    }
+
+    @Test
+    @DisplayName("How to cancel + hold + payment questions get real instructions")
+    void policyReply_cancelHoldPayment() {
+        assertThat(AiRecommendationService.policyReply("How do I cancel my booking?")
+                .orElseThrow()).contains("My Bookings", "Cancel button", "50% refund");
+        assertThat(AiRecommendationService.policyReply("How long is the slot held for?")
+                .orElseThrow()).contains("15 minutes", "PENDING", "released");
+        assertThat(AiRecommendationService.policyReply("How do I pay for my booking?")
+                .orElseThrow()).contains("My Bookings", "Pay now", "Razorpay", "15-minute");
+        assertThat(AiRecommendationService.policyReply("How does booking work?")
+                .orElseThrow()).contains("held for you for 15 minutes", "confirmed");
+    }
+
+    @Test
+    @DisplayName("Search and booking messages are not hijacked by policy patterns")
+    void policyReply_nonPolicy_empty() {
+        assertThat(AiRecommendationService.policyReply(
+                "find me a football turf in Lucknow under 600")).isEmpty();
+        assertThat(AiRecommendationService.policyReply(
+                "book me the cheapest football turf in Lucknow this Saturday 6-8pm")).isEmpty();
+        assertThat(AiRecommendationService.policyReply("hello, how are you?")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Local reply shows the real rating, and nothing for unrated arenas")
+    void formatLocalReply_showsRatingOnlyWhenPresent() {
+        List<ArenaSummary> arenas = List.of(
+                new ArenaSummary(1L, "Forza Football", "Pune", "FOOTBALL", 450.0,
+                        "06:00", "22:30", null, 4.85, 67),
+                new ArenaSummary(2L, "Plain Turf", "Pune", "FOOTBALL", 500.0,
+                        "06:00", "22:00", null));
+
+        String reply = AiRecommendationService.formatLocalReply(
+                new SearchIntent("FOOTBALL", "Pune", null, null), arenas);
+
+        assertThat(reply).contains("★ 4.85 (67 reviews)");
+        // Exactly one star line — the unrated arena gets none, never ★ 0.
+        assertThat(reply.split("★", -1)).hasSize(2);
+        assertThat(reply).doesNotContain("★ 0");
+    }
+
+    @Test
+    @DisplayName("Best-rated ranking: rating desc, review-count tiebreak, unrated last")
+    void rankByRating_order() {
+        List<ArenaSummary> arenas = List.of(
+                new ArenaSummary(1L, "Unrated Cheap", "Pune", "FOOTBALL", 300.0,
+                        "06:00", "22:00", null),
+                new ArenaSummary(2L, "Good Few Reviews", "Pune", "FOOTBALL", 900.0,
+                        "06:00", "22:00", null, 4.7, 10),
+                new ArenaSummary(3L, "Good Many Reviews", "Pune", "FOOTBALL", 800.0,
+                        "06:00", "22:00", null, 4.7, 200),
+                new ArenaSummary(4L, "Best", "Pune", "FOOTBALL", 1000.0,
+                        "06:00", "22:00", null, 4.9, 5),
+                new ArenaSummary(5L, "Unrated Pricey", "Pune", "FOOTBALL", 700.0,
+                        "06:00", "22:00", null));
+
+        assertThat(AiRecommendationService.rankByRating(arenas))
+                .extracting(ArenaSummary::id)
+                .containsExactly(4L, 3L, 2L, 1L, 5L);
+        assertThat(AiRecommendationService.wantsBestRated(
+                "show me the best rated turf in Pune")).isTrue();
+        assertThat(AiRecommendationService.rankingNote(
+                "best rated turf in Pune", arenas))
+                .contains("best-rated first", "without a rating are listed last");
+        assertThat(AiRecommendationService.rankingNote(
+                "cheapest turf in Pune", arenas)).contains("cheapest first");
+        // Nobody rated: the note admits it instead of faking a ranking.
+        assertThat(AiRecommendationService.rankingNote("best rated?",
+                List.of(arenas.get(0)))).contains("None of these arenas has a rating");
+    }
+
+    @Test
+    @DisplayName("Empty search suggests only cities/sports that really exist")
+    void emptySearchSuggestion_realAlternatives() {
+        List<ArenaSummary> all = List.of(
+                new ArenaSummary(1L, "City Badminton Hall", "Varanasi", "BADMINTON",
+                        300.0, "07:00", "21:00", null),
+                new ArenaSummary(2L, "Sports Arena Mumbai", "Mumbai", "BOTH",
+                        800.0, "05:00", "23:00", null),
+                new ArenaSummary(3L, "Glory Turf", "Lucknow", "FOOTBALL",
+                        900.0, "06:00", "23:59", null));
+
+        // Badminton in Lucknow: none there — Varanasi + Mumbai (BOTH) have it.
+        String bySport = AiRecommendationService.emptySearchSuggestion(
+                new SearchIntent("BADMINTON", "Lucknow", null, null), all);
+        assertThat(bySport).contains("badminton arenas exist in Mumbai, Varanasi");
+        assertThat(bySport).contains("in Lucknow there is football");
+
+        // Budget filtered everything out: cheapest real price named.
+        String byPrice = AiRecommendationService.emptySearchSuggestion(
+                new SearchIntent(null, null, 100.0, null), all);
+        assertThat(byPrice).contains("cheapest arena overall is ₹300/hr");
+
+        assertThat(AiRecommendationService.emptySearchSuggestion(
+                new SearchIntent("BADMINTON", "Lucknow", null, null), List.of())).isEmpty();
+    }
+
+    // ------------------------------------------------------------------
+    // Session slot memory (2026-12-15 screenshot regression).
+    // ------------------------------------------------------------------
+
+    @Test
+    @DisplayName("Compact dates parse: 15dec, 15th Dec, Dec15; past day/month rolls to next year")
+    void parseDate_compactAndRollover() {
+        LocalDate dec14 = LocalDate.of(2026, 12, 14);
+        assertThat(AiRecommendationService.parseBookingIntent(
+                "book for 6 am morning 15 dec", dec14).date())
+                .isEqualTo(LocalDate.of(2026, 12, 15));
+        assertThat(AiRecommendationService.parseBookingIntent(
+                "6 am and 15dec", dec14).date()).isEqualTo(LocalDate.of(2026, 12, 15));
+        assertThat(AiRecommendationService.parseBookingIntent(
+                "book on 15th December 6am", dec14).date())
+                .isEqualTo(LocalDate.of(2026, 12, 15));
+        assertThat(AiRecommendationService.parseBookingIntent(
+                "book Dec15 6am", dec14).date()).isEqualTo(LocalDate.of(2026, 12, 15));
+        // No year given and already passed this year: next occurrence.
+        assertThat(AiRecommendationService.parseBookingIntent(
+                "book on 2 Jan 6am", LocalDate.of(2026, 12, 15)).date())
+                .isEqualTo(LocalDate.of(2027, 1, 2));
+        assertThat(AiRecommendationService.parseBookingIntent(
+                "book for 6 am morning 15 dec", dec14).startTime())
+                .isEqualTo(LocalTime.of(6, 0));
+    }
+
+    @Test
+    @DisplayName("Confirmation synonyms and numbered choices parse; lookalikes do not confirm")
+    void confirmationAndChoiceParsing() {
+        for (String yes : List.of("Book", "book it", "confirm", "yes", "ok", "go ahead")) {
+            assertThat(AiRecommendationService.isConfirmation(yes)).isTrue();
+        }
+        assertThat(AiRecommendationService.isConfirmation("book a badminton court")).isFalse();
+        assertThat(AiRecommendationService.isConfirmation("yes but cheaper")).isFalse();
+        assertThat(AiRecommendationService.parseChoice("2")).isEqualTo(2);
+        assertThat(AiRecommendationService.parseChoice("option 3.")).isEqualTo(3);
+        assertThat(AiRecommendationService.parseChoice("book 2 slots")).isNull();
+    }
+
+    @Test
+    @DisplayName("Replies are plain text: markdown tables and bold are stripped")
+    void cleanReply_stripsMarkdown() {
+        String cleaned = AiRecommendationService.cleanReply(
+                "**NXT Gen**\n| Arena | Rate |\n|---|---|\n| **PrimePlay** | ₹800/hr |");
+        assertThat(cleaned).doesNotContain("**", "|", "---");
+        assertThat(cleaned).contains("NXT Gen", "PrimePlay - ₹800/hr");
+    }
+
+    @Test
+    @DisplayName("Screenshot sequence: slots remembered, summary, Book creates the hold")
+    void multiTurn_screenshotSequence_createsHold() {
+        BookingClient bookingClient = org.mockito.Mockito.mock(BookingClient.class);
+        org.mockito.Mockito.when(bookingClient.getBookedSlots(
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(reactor.core.publisher.Mono.just(List.of()));
+        org.mockito.Mockito.when(bookingClient.createBooking(
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(reactor.core.publisher.Mono.just(
+                        new BookingClient.CreatedBooking(99L, 11L, 7L, "2026-12-15",
+                                "06:00", "07:00", "PENDING", 700.0, "UNPAID", null)));
+        ArenaSummary nxt = new ArenaSummary(11L, "NXT Gen Arena", "Lucknow", "FOOTBALL",
+                700.0, "05:00", "23:59", "5-a-side", 4.5, 65);
+        AiRecommendationService service = new AiRecommendationService(
+                org.springframework.web.reactive.function.client.WebClient.builder(),
+                "", "openai/gpt-oss-20b", "http://localhost:8082", bookingClient) {
+            @Override
+            public reactor.core.publisher.Mono<List<ArenaSummary>> findArenas(
+                    SearchIntent intent) {
+                return reactor.core.publisher.Mono.just(List.of(nxt));
+            }
+        };
+        service.setNowSupplier(() -> java.time.LocalDateTime.of(2026, 12, 15, 0, 57));
+
+        String r1 = service.answer("book for 6 am morning 15 dec", 7L, "sess-1")
+                .block().text();
+        assertThat(r1).contains("15 December 2026", "06:00-07:00");
+        assertThat(r1).contains("sport and city");
+
+        String r2 = service.answer("lucknow, football nxt gen", 7L, "sess-1")
+                .block().text();
+        // Date/time from turn 1 are remembered, not re-asked.
+        assertThat(r2).contains("Ready to book: NXT Gen Arena",
+                "15 December 2026", "06:00-07:00", "₹700");
+        assertThat(r2).doesNotContain("Drop a date", "**", "|");
+
+        String r3 = service.answer("6 am and 15dec", 7L, "sess-1").block().text();
+        assertThat(r3).contains("Ready to book: NXT Gen Arena");
+        assertThat(r3).doesNotContain("**", "|");
+
+        String r4 = service.answer("Book", 7L, "sess-1").block().text();
+        assertThat(r4).contains("Held for you!", "booking #99", "15 minutes",
+                "My Bookings");
+        org.mockito.Mockito.verify(bookingClient).createBooking(
+                11L, LocalDate.of(2026, 12, 15),
+                LocalTime.of(6, 0), LocalTime.of(7, 0), 7L);
+    }
+
+    @Test
+    @DisplayName("Ambiguous list: numbered pick is remembered, then confirm books it")
+    void multiTurn_numberedChoice() {
+        BookingClient bookingClient = org.mockito.Mockito.mock(BookingClient.class);
+        org.mockito.Mockito.when(bookingClient.getBookedSlots(
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(reactor.core.publisher.Mono.just(List.of()));
+        org.mockito.Mockito.when(bookingClient.createBooking(
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(reactor.core.publisher.Mono.just(
+                        new BookingClient.CreatedBooking(100L, 12L, 7L, "2026-12-16",
+                                "18:00", "20:00", "PENDING", 1600.0, "UNPAID", null)));
+        ArenaSummary a = new ArenaSummary(11L, "NXT Gen Arena", "Lucknow", "FOOTBALL",
+                700.0, "05:00", "23:59", null, 4.5, 65);
+        ArenaSummary b = new ArenaSummary(12L, "PrimePlay", "Lucknow", "FOOTBALL",
+                800.0, "06:00", "23:00", null, 5.0, 58);
+        AiRecommendationService service = new AiRecommendationService(
+                org.springframework.web.reactive.function.client.WebClient.builder(),
+                "", "openai/gpt-oss-20b", "http://localhost:8082", bookingClient) {
+            @Override
+            public reactor.core.publisher.Mono<List<ArenaSummary>> findArenas(
+                    SearchIntent intent) {
+                return reactor.core.publisher.Mono.just(List.of(a, b));
+            }
+        };
+        service.setNowSupplier(() -> java.time.LocalDateTime.of(2026, 12, 15, 10, 0));
+
+        String r1 = service.answer("football in Lucknow tomorrow 6-8pm", 7L, "sess-2")
+                .block().text();
+        assertThat(r1).contains("1. NXT Gen Arena", "2. PrimePlay");
+        String r2 = service.answer("2", 7L, "sess-2").block().text();
+        assertThat(r2).contains("Ready to book: PrimePlay", "18:00-20:00");
+        String r3 = service.answer("yes", 7L, "sess-2").block().text();
+        assertThat(r3).contains("Held for you!", "booking #100");
+    }
+
+    @Test
+    @DisplayName("Past date is rejected and other slots are kept")
+    void multiTurn_pastDateRejected() {
+        BookingClient bookingClient = org.mockito.Mockito.mock(BookingClient.class);
+        AiRecommendationService service = new AiRecommendationService(
+                org.springframework.web.reactive.function.client.WebClient.builder(),
+                "", "openai/gpt-oss-20b", "http://localhost:8082", bookingClient);
+        service.setNowSupplier(() -> java.time.LocalDateTime.of(2026, 12, 15, 10, 0));
+        String reply = service.answer("book football in Lucknow yesterday 7pm", 7L, "s3")
+                .block().text();
+        assertThat(reply).contains("already passed");
+        org.mockito.Mockito.verifyNoInteractions(bookingClient);
+    }
+
 }

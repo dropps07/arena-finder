@@ -32,6 +32,14 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
+        <!-- Redis: shared chat-session memory across restarts/instances.
+             Optional at runtime — if Redis is down the service falls
+             back to in-memory sessions (see AiRecommendationService). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
         <!--
             WebClient — non-blocking HTTP client to call:
             1. Anthropic API (Claude) for natural language parsing
