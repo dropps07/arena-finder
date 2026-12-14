@@ -57,6 +57,10 @@ class PaymentServiceTest {
     private com.fasterxml.jackson.databind.ObjectMapper objectMapper =
             new com.fasterxml.jackson.databind.ObjectMapper();
 
+    @org.mockito.Spy
+    private java.time.Clock clock =
+            java.time.Clock.system(java.time.ZoneId.of("Asia/Kolkata"));
+
     @InjectMocks
     private PaymentService paymentService;
 
@@ -75,7 +79,7 @@ class PaymentServiceTest {
                 .startTime("10:00").endTime("12:00")
                 .status(Booking.Status.PENDING)
                 .paymentStatus(Booking.PaymentStatus.UNPAID)
-                .holdExpiresAt(LocalDateTime.now().plusMinutes(15))
+                .holdExpiresAt(LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).plusMinutes(15))
                 .totalPrice(totalPrice)
                 .build();
     }
@@ -199,7 +203,7 @@ class PaymentServiceTest {
     @DisplayName("An order for a PENDING booking whose hold expired throws 409")
     void createOrder_expiredHold_throws() {
         Booking expired = pendingBooking(7L, 5L, 1000.0);
-        expired.setHoldExpiresAt(LocalDateTime.now().minusMinutes(1));
+        expired.setHoldExpiresAt(LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).minusMinutes(1));
         when(bookingRepository.findById(7L)).thenReturn(Optional.of(expired));
 
         assertThatThrownBy(() -> paymentService.createOrderForBooking(7L, 5L))
@@ -250,9 +254,9 @@ class PaymentServiceTest {
     @DisplayName("Sweeper cancels expired PENDING holds and leaves live ones alone")
     void expireHolds_cancelsExpiredPendingHolds() {
         Booking expiredOne = pendingBooking(1L, 5L, 1000.0);
-        expiredOne.setHoldExpiresAt(LocalDateTime.now().minusMinutes(1));
+        expiredOne.setHoldExpiresAt(LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).minusMinutes(1));
         Booking expiredTwo = pendingBooking(2L, 6L, 500.0);
-        expiredTwo.setHoldExpiresAt(LocalDateTime.now().minusHours(2));
+        expiredTwo.setHoldExpiresAt(LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).minusHours(2));
         when(bookingRepository.findByHoldExpiresAtBeforeAndStatus(
                 any(LocalDateTime.class), eq(Booking.Status.PENDING)))
                 .thenReturn(List.of(expiredOne, expiredTwo));

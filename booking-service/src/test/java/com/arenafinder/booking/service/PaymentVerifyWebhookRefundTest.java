@@ -60,7 +60,7 @@ class PaymentVerifyWebhookRefundTest {
                 .startTime("10:00").endTime("12:00")
                 .status(Booking.Status.PENDING)
                 .paymentStatus(Booking.PaymentStatus.UNPAID)
-                .holdExpiresAt(LocalDateTime.now().plusMinutes(15))
+                .holdExpiresAt(LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).plusMinutes(15))
                 .totalPrice(1000.0)
                 .build();
     }
@@ -94,7 +94,7 @@ class PaymentVerifyWebhookRefundTest {
     void verify_validSignature_confirms() {
         Booking booking = pendingBooking();
         Payment payment = createdPayment();
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
         when(paymentRepository.findByRazorpayOrderId("order_ABC"))
                 .thenReturn(Optional.of(payment));
         when(paymentGateway.verifySignature("order_ABC", "pay_XYZ", "sig")).thenReturn(true);
@@ -114,7 +114,7 @@ class PaymentVerifyWebhookRefundTest {
     @DisplayName("Invalid signature: 402, booking stays PENDING, no events")
     void verify_invalidSignature_doesNotConfirm() {
         Booking booking = pendingBooking();
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
         when(paymentRepository.findByRazorpayOrderId("order_ABC"))
                 .thenReturn(Optional.of(createdPayment()));
         when(paymentGateway.verifySignature("order_ABC", "pay_XYZ", "sig")).thenReturn(false);
@@ -132,7 +132,7 @@ class PaymentVerifyWebhookRefundTest {
         Booking booking = pendingBooking();
         Payment payment = createdPayment();
         payment.setAmountPaise(50000L); // half the booking total
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
         when(paymentRepository.findByRazorpayOrderId("order_ABC"))
                 .thenReturn(Optional.of(payment));
 
@@ -143,17 +143,48 @@ class PaymentVerifyWebhookRefundTest {
     }
 
     @Test
-    @DisplayName("Expired hold cannot confirm even with a valid signature")
-    void verify_expiredHold_doesNotConfirm() {
+    @DisplayName("Expired hold + valid signature: no confirm, full auto-refund")
+    void verify_expiredHold_autoRefunds() {
         Booking booking = pendingBooking();
-        booking.setHoldExpiresAt(LocalDateTime.now().minusMinutes(1));
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));
+        booking.setHoldExpiresAt(LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).minusMinutes(1));
+        Payment payment = createdPayment();
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
         when(paymentRepository.findByRazorpayOrderId("order_ABC"))
-                .thenReturn(Optional.of(createdPayment()));
+                .thenReturn(Optional.of(payment));
+        when(paymentGateway.verifySignature(any(), any(), any())).thenReturn(true);
+        when(paymentGateway.refundPayment(eq("pay_XYZ"), eq(100000L), any()))
+                .thenReturn("rfnd_late");
 
-        assertThatThrownBy(() -> service.verifyAndConfirm(7L, 5L, verifyRequest()))
-                .isInstanceOf(BookingNotPayableException.class);
-        assertThat(booking.getStatus()).isEqualTo(Booking.Status.PENDING);
+        PaymentResponse response = service.verifyAndConfirm(7L, 5L, verifyRequest());
+
+        assertThat(response.getStatus()).isEqualTo("REFUNDED");
+        assertThat(booking.getStatus()).isEqualTo(Booking.Status.CANCELLED);
+        assertThat(booking.getPaymentStatus()).isEqualTo(Booking.PaymentStatus.REFUNDED);
+        assertThat(payment.getRefundAmountPaise()).isEqualTo(100000L);
+        verify(eventPublisher).publishPaymentRefunded(booking, "pay_XYZ", 100000L);
+        verify(eventPublisher, never()).publishBookingCreated(any());
+    }
+
+    @Test
+    @DisplayName("Webhook captured after hold expiry auto-refunds; replay does not refund twice")
+    void webhook_lateCapture_autoRefundsIdempotently() {
+        Booking booking = pendingBooking();
+        booking.setHoldExpiresAt(LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).minusMinutes(1));
+        Payment payment = createdPayment();
+        when(paymentGateway.verifyWebhookSignature(any(), eq("whsig"))).thenReturn(true);
+        when(paymentRepository.findByRazorpayOrderId("order_ABC"))
+                .thenReturn(Optional.of(payment));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
+        when(paymentGateway.refundPayment(eq("pay_XYZ"), eq(100000L), any()))
+                .thenReturn("rfnd_late");
+
+        assertThat(service.handleWebhook(webhookPayload("payment.captured", 100000), "whsig"))
+                .isEqualTo("auto-refunded");
+        assertThat(payment.getStatus()).isEqualTo(Payment.Status.REFUNDED);
+        assertThat(service.handleWebhook(webhookPayload("payment.captured", 100000), "whsig"))
+                .isEqualTo("already-refunded");
+        verify(paymentGateway, org.mockito.Mockito.times(1))
+                .refundPayment(any(), anyLong(), any());
     }
 
     @Test
@@ -165,7 +196,7 @@ class PaymentVerifyWebhookRefundTest {
         Payment payment = createdPayment();
         payment.setStatus(Payment.Status.CAPTURED);
         payment.setRazorpayPaymentId("pay_XYZ");
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
         when(paymentRepository.findByRazorpayOrderId("order_ABC"))
                 .thenReturn(Optional.of(payment));
 
@@ -179,7 +210,7 @@ class PaymentVerifyWebhookRefundTest {
     @Test
     @DisplayName("Another user cannot verify someone else's booking")
     void verify_otherUser_throws() {
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(pendingBooking()));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(pendingBooking()));
         assertThatThrownBy(() -> service.verifyAndConfirm(7L, 999L, verifyRequest()))
                 .isInstanceOf(com.arenafinder.booking.exception.BookingException
                         .UnauthorizedBookingAccessException.class);
@@ -195,7 +226,7 @@ class PaymentVerifyWebhookRefundTest {
         when(paymentGateway.verifyWebhookSignature(any(), eq("whsig"))).thenReturn(true);
         when(paymentRepository.findByRazorpayOrderId("order_ABC"))
                 .thenReturn(Optional.of(payment));
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
 
         String status = service.handleWebhook(webhookPayload("payment.captured", 100000), "whsig");
 
@@ -225,7 +256,7 @@ class PaymentVerifyWebhookRefundTest {
         when(paymentGateway.verifyWebhookSignature(any(), eq("whsig"))).thenReturn(true);
         when(paymentRepository.findByRazorpayOrderId("order_ABC"))
                 .thenReturn(Optional.of(payment));
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
 
         String status = service.handleWebhook(webhookPayload("payment.failed", 100000), "whsig");
 
@@ -242,7 +273,7 @@ class PaymentVerifyWebhookRefundTest {
         when(paymentGateway.verifyWebhookSignature(any(), eq("whsig"))).thenReturn(true);
         when(paymentRepository.findByRazorpayOrderId("order_ABC"))
                 .thenReturn(Optional.of(createdPayment()));
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
 
         String status = service.handleWebhook(webhookPayload("payment.captured", 1), "whsig");
 
@@ -262,7 +293,7 @@ class PaymentVerifyWebhookRefundTest {
         when(paymentGateway.verifyWebhookSignature(any(), eq("whsig"))).thenReturn(true);
         when(paymentRepository.findByRazorpayOrderId("order_ABC"))
                 .thenReturn(Optional.of(payment));
-        when(bookingRepository.findById(7L)).thenReturn(Optional.of(booking));
+        when(bookingRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(booking));
 
         assertThat(service.handleWebhook(webhookPayload("payment.captured", 100000), "whsig"))
                 .isEqualTo("already-confirmed");
@@ -280,7 +311,7 @@ class PaymentVerifyWebhookRefundTest {
     // ── Slice 5: refund policy ───────────────────────────────────
 
     private Booking paidBookingStartingInHours(long hoursFromNow) {
-        LocalDateTime start = LocalDateTime.now().plusHours(hoursFromNow);
+        LocalDateTime start = LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).plusHours(hoursFromNow);
         return Booking.builder()
                 .id(7L).arenaId(1L).userId(5L)
                 .date(start.toLocalDate())
@@ -321,7 +352,7 @@ class PaymentVerifyWebhookRefundTest {
         Booking booking = paidBookingStartingInHours(48);
         Payment payment = capturedPayment();
         when(paymentRepository.findByBookingId(7L)).thenReturn(List.of(payment));
-        when(paymentGateway.refundPayment("pay_XYZ", 100000L)).thenReturn("rfnd_1");
+        when(paymentGateway.refundPayment(eq("pay_XYZ"), eq(100000L), any())).thenReturn("rfnd_1");
 
         double refunded = service.refundAndCancel(booking);
 
@@ -340,7 +371,7 @@ class PaymentVerifyWebhookRefundTest {
         Booking booking = paidBookingStartingInHours(3);
         Payment payment = capturedPayment();
         when(paymentRepository.findByBookingId(7L)).thenReturn(List.of(payment));
-        when(paymentGateway.refundPayment("pay_XYZ", 50000L)).thenReturn("rfnd_2");
+        when(paymentGateway.refundPayment(eq("pay_XYZ"), eq(50000L), any())).thenReturn("rfnd_2");
 
         double refunded = service.refundAndCancel(booking);
 
@@ -355,7 +386,7 @@ class PaymentVerifyWebhookRefundTest {
     void refundAndCancel_gatewayFails_bookingUntouched() {
         Booking booking = paidBookingStartingInHours(48);
         when(paymentRepository.findByBookingId(7L)).thenReturn(List.of(capturedPayment()));
-        when(paymentGateway.refundPayment(any(), anyLong()))
+        when(paymentGateway.refundPayment(any(), anyLong(), any()))
                 .thenThrow(new PaymentFailedException("gateway down"));
 
         assertThatThrownBy(() -> service.refundAndCancel(booking))
@@ -363,5 +394,22 @@ class PaymentVerifyWebhookRefundTest {
         assertThat(booking.getStatus()).isEqualTo(Booking.Status.CONFIRMED);
         assertThat(booking.getPaymentStatus()).isEqualTo(Booking.PaymentStatus.PAID);
         verify(bookingRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Refund window is IST: cancelling after slot start IST throws, even though UTC is earlier")
+    void refundPaiseFor_istBoundary() {
+        Booking booking = Booking.builder().id(7L).arenaId(1L).userId(5L)
+                .date(LocalDate.of(2026, 12, 15)).startTime("18:00").endTime("19:00")
+                .status(Booking.Status.CONFIRMED).totalPrice(1000.0).build();
+        // 19:00 IST = 13:30 UTC. With a UTC clock this looked like
+        // "before the slot" and paid 50%; in IST the game is over.
+        assertThatThrownBy(() -> PaymentService.refundPaiseFor(
+                booking, 100000L, LocalDateTime.of(2026, 12, 15, 19, 0)))
+                .isInstanceOf(BookingNotPayableException.class);
+        // Exactly 12h before start IST = full refund boundary.
+        assertThat(PaymentService.refundPaiseFor(
+                booking, 100000L, LocalDateTime.of(2026, 12, 15, 6, 0)))
+                .isEqualTo(100000L);
     }
 }

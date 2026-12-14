@@ -3,6 +3,7 @@ package com.arenafinder.booking.service;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -14,11 +15,13 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.arenafinder.booking.config.ClockConfig;
 import com.arenafinder.booking.dto.BookingDTOs.ArenaBookingSummary;
 import com.arenafinder.booking.dto.BookingDTOs.BookedSlot;
 import com.arenafinder.booking.dto.BookingDTOs.OwnerBookingResponse;
@@ -87,19 +90,27 @@ public class BookingService {
     private final BookingLockManager lockManager;
     private final PaymentService paymentService;
     private final TransactionTemplate transactionTemplate;
+    private final Clock clock;
 
+    private LocalDateTime now() {
+        return LocalDateTime.now(clock);
+    }
+
+    @Autowired
     public BookingService(BookingRepository bookingRepository,
                           ArenaClient arenaClient,
                           BookingEventPublisher eventPublisher,
                           BookingLockManager lockManager,
                           PaymentService paymentService,
-                          PlatformTransactionManager transactionManager) {
+                          PlatformTransactionManager transactionManager,
+                          Clock clock) {
         this.bookingRepository = bookingRepository;
         this.arenaClient = arenaClient;
         this.eventPublisher = eventPublisher;
         this.lockManager = lockManager;
         this.paymentService = paymentService;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.clock = clock;
     }
 
     /** Keyless create — kept for callers that send no Idempotency-Key. */
@@ -143,6 +154,7 @@ public class BookingService {
         // locking so a slow arena call never holds the slot lock.
         ArenaClient.ArenaInfo arena = arenaClient.getArena(request.getArenaId())
                 .orElseThrow(() -> new ArenaNotFoundException(request.getArenaId()));
+        validateSlot(request, arena, start, end);
 
         Set<String> lockKeys = new LinkedHashSet<>();
         lockKeys.add("arena:" + request.getArenaId() + ":" + request.getDate());
@@ -169,7 +181,7 @@ public class BookingService {
                     request.getDate(),
                     Booking.Status.CONFIRMED,
                     Booking.Status.PENDING,
-                    LocalDateTime.now(),
+                    now(),
                     request.getStartTime(),
                     request.getEndTime());
 
@@ -188,7 +200,7 @@ public class BookingService {
                     .endTime(request.getEndTime())
                     .status(Booking.Status.PENDING)
                     .paymentStatus(Booking.PaymentStatus.UNPAID)
-                    .holdExpiresAt(LocalDateTime.now().plusMinutes(HOLD_MINUTES))
+                    .holdExpiresAt(now().plusMinutes(HOLD_MINUTES))
                     .totalPrice(totalPrice)
                     .idempotencyKey(key)
                     .requestFingerprint(key == null ? null : fingerprint)
@@ -205,6 +217,42 @@ public class BookingService {
             // confirmBookingAfterPayment() once payment succeeds.
             return mapToResponse(booking);
         });
+    }
+
+    /**
+     * Slot sanity against IST now and the arena's hours. Past slots
+     * and closed-venue slots are rejected before any hold is created.
+     * Hours in the data are same-day (24x7 venues are 00:00-23:59);
+     * a close at/before open is treated as overnight (e.g. 18:00-02:00
+     * allows evening starts and after-midnight ends).
+     */
+    void validateSlot(CreateBookingRequest request, ArenaClient.ArenaInfo arena,
+                      LocalTime start, LocalTime end) {
+        LocalDateTime slotStart = LocalDateTime.of(request.getDate(), start);
+        if (!slotStart.isAfter(now())) {
+            throw new IllegalArgumentException(
+                    "Cannot book a slot in the past: " + request.getDate() + " " + start
+                            + " IST has already started");
+        }
+        if (arena.openTime() == null || arena.closeTime() == null) {
+            return;
+        }
+        LocalTime open = parseTime(arena.openTime(), "openTime");
+        LocalTime close = parseTime(arena.closeTime(), "closeTime");
+        boolean within;
+        if (close.isAfter(open)) {
+            within = !start.isBefore(open) && !end.isAfter(close);
+        } else {
+            // Overnight venue: slot must sit in [open, 24:00) or [00:00, close].
+            within = (!start.isBefore(open) && end.isAfter(start))
+                    || (!end.isAfter(close) && start.isBefore(close));
+        }
+        if (!within) {
+            throw new IllegalArgumentException(
+                    arena.name() + " is open " + arena.openTime() + "-" + arena.closeTime()
+                            + " — slot " + request.getStartTime() + "-" + request.getEndTime()
+                            + " is outside opening hours");
+        }
     }
 
     /**
@@ -294,16 +342,14 @@ public class BookingService {
     }
 
     /**
-     * Availability for one arena on one day: the CONFIRMED bookings
-     * only. Cancelled bookings free their slot (they are not
-     * returned), and the caller — the AI service — computes free
-     * slots from these intervals plus the arena's open/close times.
-     * No user data is returned, so this is safe to call without
-     * knowing who is asking.
+     * Availability for one arena on one day: CONFIRMED bookings plus
+     * live PENDING holds (a held slot is not free — offering it only
+     * produces a 409 when the user tries to book). Expired holds and
+     * cancelled bookings block nothing. Times only, no user data.
      */
     public List<BookedSlot> getAvailability(Long arenaId, LocalDate date) {
-        return bookingRepository.findByArenaIdAndDateAndStatus(
-                        arenaId, date, Booking.Status.CONFIRMED).stream()
+        return bookingRepository.findBlockingBookings(arenaId, date,
+                        Booking.Status.CONFIRMED, Booking.Status.PENDING, now()).stream()
                 .map(b -> new BookedSlot(b.getStartTime(), b.getEndTime()))
                 .collect(Collectors.toList());
     }
@@ -321,7 +367,11 @@ public class BookingService {
      */
     @Transactional
     public BookingResponse cancelBooking(Long id, Long userId) {
-        Booking booking = bookingRepository.findById(id)
+        // Row lock first: two concurrent cancels serialise here. The
+        // loser waits, then re-reads CANCELLED and returns the
+        // existing result — it never reaches the refund call, so two
+        // 50% refunds can never add up to 100%.
+        Booking booking = bookingRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new BookingNotFoundException(id));
 
         if (!booking.getUserId().equals(userId)) {
@@ -350,7 +400,7 @@ public class BookingService {
      *  = slot end still in the future. CONFIRMED plus unexpired
      *  PENDING holds block deletion. */
     public ArenaBookingSummary getArenaBookingSummary(Long arenaId) {
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = now();
         long confirmed = 0, upcomingConfirmed = 0, upcomingHolds = 0;
         for (Booking b : bookingRepository.findByArenaId(arenaId)) {
             boolean upcoming = LocalDateTime.of(b.getDate(),
@@ -482,7 +532,7 @@ public class BookingService {
     /** Default period: last 30 days ending today. One bound given:
      *  the other is 30 days away. Inverted range is a 400. */
     static LocalDate[] normaliseRange(LocalDate from, LocalDate to) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(Clock.system(ClockConfig.ZONE));
         if (from == null && to == null) {
             return new LocalDate[]{today.minusDays(30), today};
         }

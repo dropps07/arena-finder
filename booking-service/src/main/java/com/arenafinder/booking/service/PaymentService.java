@@ -1,13 +1,16 @@
 package com.arenafinder.booking.service;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.arenafinder.booking.config.ClockConfig;
 import com.arenafinder.booking.dto.PaymentDTOs.CreateOrderResponse;
 import com.arenafinder.booking.dto.PaymentDTOs.PaymentResponse;
 import com.arenafinder.booking.dto.PaymentDTOs.VerifyPaymentRequest;
@@ -69,22 +72,41 @@ public class PaymentService {
     private final PaymentGateway paymentGateway;
     private final BookingEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
+
+    private LocalDateTime now() {
+        return LocalDateTime.now(clock);
+    }
 
     /** Publishable key id — safe to send to the browser (config endpoint). */
     private final String keyId;
 
+    @Autowired
     public PaymentService(PaymentRepository paymentRepository,
                           BookingRepository bookingRepository,
                           PaymentGateway paymentGateway,
                           BookingEventPublisher eventPublisher,
                           ObjectMapper objectMapper,
-                          @Value("${razorpay.key-id:}") String keyId) {
+                          @Value("${razorpay.key-id:}") String keyId,
+                          Clock clock) {
         this.paymentRepository = paymentRepository;
         this.bookingRepository = bookingRepository;
         this.paymentGateway = paymentGateway;
         this.eventPublisher = eventPublisher;
         this.objectMapper = objectMapper;
         this.keyId = keyId;
+        this.clock = clock;
+    }
+
+    /** Test/manual constructor: IST clock, as production. */
+    public PaymentService(PaymentRepository paymentRepository,
+                          BookingRepository bookingRepository,
+                          PaymentGateway paymentGateway,
+                          BookingEventPublisher eventPublisher,
+                          ObjectMapper objectMapper,
+                          String keyId) {
+        this(paymentRepository, bookingRepository, paymentGateway,
+                eventPublisher, objectMapper, keyId, Clock.system(ClockConfig.ZONE));
     }
 
     public String getKeyId() {
@@ -103,7 +125,7 @@ public class PaymentService {
             throw new BookingNotPayableException(bookingId, booking.getStatus());
         }
         if (booking.getHoldExpiresAt() != null
-                && booking.getHoldExpiresAt().isBefore(LocalDateTime.now())) {
+                && booking.getHoldExpiresAt().isBefore(now())) {
             throw new BookingNotPayableException(
                     "Booking " + bookingId + " hold has expired — the slot was released, "
                             + "please book it again");
@@ -169,15 +191,30 @@ public class PaymentService {
      */
     @Transactional
     public double refundAndCancel(Booking booking) {
-        Payment payment = paymentRepository.findByBookingId(booking.getId()).stream()
+        // Caller (BookingService.cancelBooking) holds the booking row
+        // lock, so this transition runs at most once per booking.
+        // Belt and braces: an already-refunded payment returns its
+        // recorded refund instead of calling the gateway again.
+        List<Payment> payments = paymentRepository.findByBookingId(booking.getId());
+        for (Payment pay : payments) {
+            if ((pay.getStatus() == Payment.Status.REFUNDED
+                    || pay.getStatus() == Payment.Status.PARTIALLY_REFUNDED)
+                    && pay.getRefundAmountPaise() != null) {
+                log.info("Refund already recorded for booking {} ({} paise) — not refunding again",
+                        booking.getId(), pay.getRefundAmountPaise());
+                return pay.getRefundAmountPaise() / 100.0;
+            }
+        }
+        Payment payment = payments.stream()
                 .filter(pay -> pay.getStatus() == Payment.Status.CAPTURED)
                 .findFirst()
                 .orElseThrow(() -> new PaymentFailedException(
                         "Booking " + booking.getId() + " is marked PAID but has no captured payment"));
-        long refundPaise = refundPaiseFor(booking, payment.getAmountPaise(), LocalDateTime.now());
+        long refundPaise = refundPaiseFor(booking, payment.getAmountPaise(), now());
 
         String refundId = paymentGateway.refundPayment(
-                payment.getRazorpayPaymentId(), refundPaise);
+                payment.getRazorpayPaymentId(), refundPaise,
+                "cancel-booking-" + booking.getId());
 
         boolean full = refundPaise == payment.getAmountPaise();
         payment.setStatus(full ? Payment.Status.REFUNDED : Payment.Status.PARTIALLY_REFUNDED);
@@ -210,7 +247,7 @@ public class PaymentService {
     @Transactional
     public void expireHolds() {
         List<Booking> expired = bookingRepository.findByHoldExpiresAtBeforeAndStatus(
-                LocalDateTime.now(), Booking.Status.PENDING);
+                now(), Booking.Status.PENDING);
         for (Booking booking : expired) {
             booking.setStatus(Booking.Status.CANCELLED);
             bookingRepository.save(booking);
@@ -237,7 +274,7 @@ public class PaymentService {
             throw new IllegalArgumentException(
                     "razorpayOrderId, razorpayPaymentId and razorpaySignature are required");
         }
-        Booking booking = bookingRepository.findById(bookingId)
+        Booking booking = bookingRepository.findByIdForUpdate(bookingId)
                 .orElseThrow(() -> new BookingNotFoundException(bookingId));
         if (!booking.getUserId().equals(userId)) {
             throw new UnauthorizedBookingAccessException();
@@ -261,13 +298,19 @@ public class PaymentService {
                     bookingId, request.getRazorpayPaymentId());
             return toPaymentResponse(payment, booking);
         }
-        assertPayable(booking);
         if (!paymentGateway.verifySignature(request.getRazorpayOrderId(),
                 request.getRazorpayPaymentId(), request.getRazorpaySignature())) {
             log.warn("Invalid payment signature for booking {} order {} — not confirming",
                     bookingId, request.getRazorpayOrderId());
             throw new PaymentFailedException(
                     "Payment signature verification failed — booking not confirmed");
+        }
+        if (booking.getStatus() != Booking.Status.PENDING || holdExpired(booking)) {
+            // Signature is valid: the customer really paid, but the
+            // hold is gone. Never keep money without a booking —
+            // refund in full, automatically, and say so in the reply.
+            autoRefundLateCapture(payment, booking, request.getRazorpayPaymentId());
+            return toPaymentResponse(payment, booking);
         }
         confirmCaptured(payment, booking, request.getRazorpayPaymentId(),
                 request.getRazorpaySignature());
@@ -318,7 +361,7 @@ public class PaymentService {
             log.warn("Webhook for unknown Razorpay order {}, ignoring", orderId);
             return "ignored";
         }
-        Booking booking = bookingRepository.findById(payment.getBookingId()).orElse(null);
+        Booking booking = bookingRepository.findByIdForUpdate(payment.getBookingId()).orElse(null);
         if (booking == null) {
             log.warn("Webhook payment {} for missing booking {}, ignoring",
                     paymentId, payment.getBookingId());
@@ -356,15 +399,51 @@ public class PaymentService {
         }
         if (booking.getStatus() != Booking.Status.PENDING || holdExpired(booking)) {
             // Money captured for a hold that already expired/was
-            // cancelled. Confirming would double-book the slot.
-            // Refunding this is slice 5 / manual in Razorpay dashboard
-            // until then — log loudly, never silently confirm.
-            log.error("Captured payment {} for booking {} in status {} (hold expired: {}) — NOT confirming; refund needs slice 5/manual action",
-                    paymentId, booking.getId(), booking.getStatus(), holdExpired(booking));
-            return "not-confirmable";
+            // cancelled. Confirming would double-book the slot, and
+            // keeping the money would rob the customer — refund in
+            // full, automatically and idempotently.
+            boolean already = payment.getStatus() == Payment.Status.REFUNDED
+                    && paymentId.equals(payment.getRazorpayPaymentId());
+            autoRefundLateCapture(payment, booking, paymentId);
+            return already ? "already-refunded" : "auto-refunded";
         }
         confirmCaptured(payment, booking, paymentId, null);
         return "confirmed";
+    }
+
+    /**
+     * Late capture: payment completed after the 15-minute hold
+     * expired (or the booking was cancelled). The slot cannot be
+     * confirmed, so the full amount goes straight back. Idempotent:
+     * an already-REFUNDED payment for the same payment id is a
+     * replay and never refunds twice. Caller holds the booking row
+     * lock (verify/webhook both fetch FOR UPDATE).
+     */
+    private void autoRefundLateCapture(Payment payment, Booking booking,
+                                       String razorpayPaymentId) {
+        if (payment.getStatus() == Payment.Status.REFUNDED
+                && razorpayPaymentId.equals(payment.getRazorpayPaymentId())) {
+            log.info("Late-capture refund replay for booking {} payment {} — already refunded",
+                    booking.getId(), razorpayPaymentId);
+            return;
+        }
+        String refundId = paymentGateway.refundPayment(razorpayPaymentId,
+                payment.getAmountPaise(), "late-capture-booking-" + booking.getId());
+        payment.setStatus(Payment.Status.REFUNDED);
+        payment.setRazorpayPaymentId(razorpayPaymentId);
+        payment.setRefundId(refundId);
+        payment.setRefundAmountPaise(payment.getAmountPaise());
+        paymentRepository.save(payment);
+        if (booking.getStatus() == Booking.Status.PENDING) {
+            booking.setStatus(Booking.Status.CANCELLED);
+            booking.setHoldExpiresAt(null);
+        }
+        booking.setPaymentStatus(Booking.PaymentStatus.REFUNDED);
+        bookingRepository.save(booking);
+        log.warn("Late capture auto-refunded: booking {} payment {} refund {} ({} paise)",
+                booking.getId(), razorpayPaymentId, refundId, payment.getAmountPaise());
+        eventPublisher.publishPaymentRefunded(booking, razorpayPaymentId,
+                payment.getAmountPaise());
     }
 
     /** Shared confirm step for verify + webhook. Caller has already
@@ -401,7 +480,7 @@ public class PaymentService {
 
     private boolean holdExpired(Booking booking) {
         return booking.getHoldExpiresAt() != null
-                && booking.getHoldExpiresAt().isBefore(LocalDateTime.now());
+                && booking.getHoldExpiresAt().isBefore(now());
     }
 
     private long expectedPaise(Booking booking) {

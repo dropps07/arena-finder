@@ -48,7 +48,7 @@ import com.arenafinder.booking.repository.BookingRepository;
  * hide exactly the race this test exists to prove.
  */
 @DataJpaTest
-@Import({BookingService.class, BookingLockManager.class})
+@Import({BookingService.class, BookingLockManager.class, com.arenafinder.booking.config.ClockConfig.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @TestPropertySource(properties = {
         "spring.datasource.url=jdbc:h2:mem:booking-concurrency;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=15000",
@@ -82,7 +82,7 @@ class BookingConcurrencyIdempotencyTest {
     @MockBean
     private PaymentService paymentService;
 
-    private final LocalDate date = LocalDate.now().plusDays(7);
+    private final LocalDate date = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).plusDays(7);
 
     @BeforeEach
     void setUp() {

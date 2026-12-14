@@ -55,6 +55,12 @@ class BookingServiceTest {
     @Mock
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
+    @org.mockito.Spy
+    private java.time.Clock clock = java.time.Clock.fixed(
+            java.time.LocalDateTime.of(2026, 12, 15, 10, 0)
+                    .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant(),
+            java.time.ZoneId.of("Asia/Kolkata"));
+
     @InjectMocks
     private BookingService bookingService;
 
@@ -154,8 +160,8 @@ class BookingServiceTest {
         assertThat(response.getStatus()).isEqualTo("PENDING");
         assertThat(response.getPaymentStatus()).isEqualTo("UNPAID");
         assertThat(response.getHoldExpiresAt()).isNotNull()
-                .isAfter(java.time.LocalDateTime.now().plusMinutes(14))
-                .isBefore(java.time.LocalDateTime.now().plusMinutes(16));
+                .isAfter(java.time.LocalDateTime.of(2026,12,15,10,0).plusMinutes(14))
+                .isBefore(java.time.LocalDateTime.of(2026,12,15,10,0).plusMinutes(16));
         verify(eventPublisher, never()).publishBookingCreated(any(Booking.class));
     }
 
@@ -206,7 +212,7 @@ class BookingServiceTest {
                 .startTime("10:00").endTime("12:00")
                 .status(Booking.Status.PENDING)
                 .paymentStatus(Booking.PaymentStatus.UNPAID)
-                .holdExpiresAt(java.time.LocalDateTime.now().plusMinutes(15))
+                .holdExpiresAt(java.time.LocalDateTime.of(2026,12,15,10,0).plusMinutes(15))
                 .totalPrice(1000.0)
                 .build();
         when(bookingRepository.findById(1L)).thenReturn(Optional.of(pending));
@@ -248,7 +254,7 @@ class BookingServiceTest {
                 .status(Booking.Status.CANCELLED)
                 .totalPrice(1000.0)
                 .build();
-        when(bookingRepository.findById(1L)).thenReturn(Optional.of(cancelled));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(cancelled));
 
         BookingResponse response = bookingService.cancelBooking(1L, 5L);
 
@@ -278,8 +284,8 @@ class BookingServiceTest {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("Availability returns the CONFIRMED bookings for that arena and day")
-    void getAvailability_confirmedOnlyForArenaAndDay() {
+    @DisplayName("Availability returns CONFIRMED bookings and live holds for that arena and day")
+    void getAvailability_confirmedAndLiveHoldsForArenaAndDay() {
         LocalDate date = LocalDate.of(2026, 12, 20);
         Booking first = Booking.builder()
                 .id(1L).arenaId(1L).userId(5L).date(date)
@@ -289,7 +295,8 @@ class BookingServiceTest {
                 .id(2L).arenaId(1L).userId(6L).date(date)
                 .startTime("18:00").endTime("20:00")
                 .status(Booking.Status.CONFIRMED).totalPrice(1000.0).build();
-        when(bookingRepository.findByArenaIdAndDateAndStatus(1L, date, Booking.Status.CONFIRMED))
+        when(bookingRepository.findBlockingBookings(eq(1L), eq(date),
+                eq(Booking.Status.CONFIRMED), eq(Booking.Status.PENDING), any()))
                 .thenReturn(List.of(first, second));
 
         List<com.arenafinder.booking.dto.BookingDTOs.BookedSlot> slots =
@@ -298,14 +305,15 @@ class BookingServiceTest {
         assertThat(slots).containsExactly(
                 new com.arenafinder.booking.dto.BookingDTOs.BookedSlot("10:00", "12:00"),
                 new com.arenafinder.booking.dto.BookingDTOs.BookedSlot("18:00", "20:00"));
-        verify(bookingRepository).findByArenaIdAndDateAndStatus(1L, date, Booking.Status.CONFIRMED);
+        verify(bookingRepository).findBlockingBookings(eq(1L), eq(date),
+                eq(Booking.Status.CONFIRMED), eq(Booking.Status.PENDING), any());
     }
 
     @Test
     @DisplayName("Availability is empty when nothing is booked that day")
     void getAvailability_noneBooked_empty() {
         LocalDate date = LocalDate.of(2026, 12, 20);
-        when(bookingRepository.findByArenaIdAndDateAndStatus(1L, date, Booking.Status.CONFIRMED))
+        when(bookingRepository.findBlockingBookings(any(), any(), any(), any(), any()))
                 .thenReturn(List.of());
 
         assertThat(bookingService.getAvailability(1L, date)).isEmpty();
@@ -320,7 +328,7 @@ class BookingServiceTest {
                 .date(date).startTime("10:00").endTime("12:00")
                 .status(status).paymentStatus(pay).totalPrice(price)
                 .holdExpiresAt(status == Booking.Status.PENDING
-                        ? java.time.LocalDateTime.now().plusMinutes(10) : null)
+                        ? java.time.LocalDateTime.of(2026,12,15,10,0).plusMinutes(10) : null)
                 .build();
     }
 
@@ -397,8 +405,8 @@ class BookingServiceTest {
     @Test
     @DisplayName("Delete-guard summary counts upcoming confirmed + live holds only")
     void getArenaBookingSummary_countsUpcoming() {
-        java.time.LocalDate future = java.time.LocalDate.now().plusDays(3);
-        java.time.LocalDate past = java.time.LocalDate.now().minusDays(3);
+        java.time.LocalDate future = java.time.LocalDate.of(2026,12,15).plusDays(3);
+        java.time.LocalDate past = java.time.LocalDate.of(2026,12,15).minusDays(3);
         when(bookingRepository.findByArenaId(1L)).thenReturn(List.of(
                 bookingOn(1L, 1L, Booking.Status.CONFIRMED, Booking.PaymentStatus.PAID, 1000.0, future),
                 bookingOn(2L, 1L, Booking.Status.CONFIRMED, Booking.PaymentStatus.PAID, 1000.0, past),
@@ -417,8 +425,8 @@ class BookingServiceTest {
     @DisplayName("Cancelling a PAID booking goes through refund and reports the amount")
     void cancelBooking_paid_refunds() {
         Booking paid = bookingOn(1L, 1L, Booking.Status.CONFIRMED,
-                Booking.PaymentStatus.PAID, 1000.0, java.time.LocalDate.now().plusDays(2));
-        when(bookingRepository.findById(1L)).thenReturn(Optional.of(paid));
+                Booking.PaymentStatus.PAID, 1000.0, java.time.LocalDate.of(2026,12,15).plusDays(2));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(paid));
         when(paymentService.refundAndCancel(paid)).thenAnswer(inv -> {
             paid.setStatus(Booking.Status.CANCELLED);
             paid.setPaymentStatus(Booking.PaymentStatus.REFUNDED);
@@ -436,8 +444,8 @@ class BookingServiceTest {
     @DisplayName("Cancelling an unpaid hold frees the slot, no refund call")
     void cancelBooking_unpaidHold_noRefund() {
         Booking hold = bookingOn(1L, 1L, Booking.Status.PENDING,
-                Booking.PaymentStatus.UNPAID, 1000.0, java.time.LocalDate.now().plusDays(2));
-        when(bookingRepository.findById(1L)).thenReturn(Optional.of(hold));
+                Booking.PaymentStatus.UNPAID, 1000.0, java.time.LocalDate.of(2026,12,15).plusDays(2));
+        when(bookingRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(hold));
         when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
 
         BookingResponse response = bookingService.cancelBooking(1L, 5L);
@@ -446,5 +454,28 @@ class BookingServiceTest {
         assertThat(response.getRefundAmount()).isNull();
         verify(paymentService, never()).refundAndCancel(any());
         verify(eventPublisher).publishBookingCancelled(hold);
+    }
+
+    @Test
+    @DisplayName("Booking a slot earlier today (IST) is rejected as past")
+    void createBooking_pastSlotToday_rejected() {
+        arenaExists(500.0);
+        CreateBookingRequest r = request("08:00", "09:00");
+        r.setDate(LocalDate.of(2026, 12, 15)); // clock is 10:00 IST
+        assertThatThrownBy(() -> bookingService.createBooking(r, 5L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("in the past");
+    }
+
+    @Test
+    @DisplayName("Booking outside opening hours is rejected")
+    void createBooking_closedVenue_rejected() {
+        arenaExists(500.0); // open 06:00-22:00
+        assertThatThrownBy(() -> bookingService.createBooking(request("23:00", "23:59"), 5L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("outside opening hours");
+        assertThatThrownBy(() -> bookingService.createBooking(request("05:00", "06:00"), 5L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("outside opening hours");
     }
 }

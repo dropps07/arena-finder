@@ -90,8 +90,19 @@ public class RazorpayPaymentGateway implements PaymentGateway {
 
     @Override
     public String refundPayment(String razorpayPaymentId, long amountPaise) {
+        return refundPayment(razorpayPaymentId, amountPaise, null);
+    }
+
+    @Override
+    public String refundPayment(String razorpayPaymentId, long amountPaise,
+                                String idempotencyReference) {
         try {
             JSONObject request = new JSONObject().put("amount", amountPaise);
+            if (idempotencyReference != null && !idempotencyReference.isBlank()) {
+                request.put("receipt", idempotencyReference);
+                request.put("notes", new JSONObject()
+                        .put("idempotency_reference", idempotencyReference));
+            }
             com.razorpay.Refund refund = client.payments.refund(razorpayPaymentId, request);
             String refundId = refund.get("id");
             log.info("Razorpay refund {} issued for payment {} ({} paise)",

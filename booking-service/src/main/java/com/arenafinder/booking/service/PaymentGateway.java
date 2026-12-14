@@ -39,6 +39,19 @@ public interface PaymentGateway {
     String refundPayment(String razorpayPaymentId, long amountPaise);
 
     /**
+     * Refund with a stable idempotency reference (e.g.
+     * "cancel-booking-42"). The reference is sent to Razorpay as the
+     * refund receipt + notes so a duplicate refund is identifiable in
+     * the dashboard; the primary guard against double refunds is the
+     * booking row lock + state transition in PaymentService, which
+     * ensures this is only ever called once per booking transition.
+     */
+    default String refundPayment(String razorpayPaymentId, long amountPaise,
+                                 String idempotencyReference) {
+        return refundPayment(razorpayPaymentId, amountPaise);
+    }
+
+    /**
      * Verifies the HMAC-SHA256 signature Checkout returns — the
      * source of truth that a payment really happened. The signature
      * is computed over "order_id|payment_id" with the key secret.

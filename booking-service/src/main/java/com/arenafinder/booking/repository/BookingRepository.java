@@ -5,7 +5,9 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -16,6 +18,26 @@ import com.arenafinder.booking.model.Booking;
 public interface BookingRepository extends JpaRepository<Booking, Long> {
 
     List<Booking> findByUserId(Long userId);
+
+    /** Row lock for state transitions that move money (cancel/refund,
+     *  confirm, late-capture auto-refund): concurrent requests for the
+     *  same booking serialise here, so a refund can only be issued by
+     *  the transaction that wins the lock and flips the state. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT b FROM Booking b WHERE b.id = :id")
+    Optional<Booking> findByIdForUpdate(@Param("id") Long id);
+
+    /** Availability: CONFIRMED bookings plus live (unexpired) PENDING
+     *  holds. Held slots are not free — offering one just produces a
+     *  409 at booking time. Expired holds block nothing. */
+    @Query("SELECT b FROM Booking b WHERE b.arenaId = :arenaId AND b.date = :date "
+            + "AND (b.status = :confirmed OR (b.status = :pending AND b.holdExpiresAt > :now)) "
+            + "ORDER BY b.startTime")
+    List<Booking> findBlockingBookings(@Param("arenaId") Long arenaId,
+            @Param("date") LocalDate date,
+            @Param("confirmed") Booking.Status confirmed,
+            @Param("pending") Booking.Status pending,
+            @Param("now") LocalDateTime now);
 
     /** The booking a given Idempotency-Key already created for this
      *  user, if any — the replay lookup. Keys are scoped per user,
