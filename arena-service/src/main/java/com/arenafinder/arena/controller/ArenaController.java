@@ -58,6 +58,19 @@ public class ArenaController {
         return ResponseEntity.ok(arenaService.getAllArenas());
     }
 
+    /**
+     * Slice 3: the logged-in owner's arenas. NOTE: GET /arenas/**
+     * is public at the gateway EXCEPT this path (gateway excludes
+     * /arenas/mine), so X-User-Id here comes from the verified JWT.
+     * The role is re-checked in the service.
+     */
+    @GetMapping("/mine")
+    public ResponseEntity<List<ArenaResponse>> getMyArenas(
+            @RequestHeader("X-User-Id") Long ownerId,
+            @RequestHeader(value = "X-User-Role", required = false) String role) {
+        return ResponseEntity.ok(arenaService.getMyArenas(ownerId, role));
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<ArenaResponse> getArenaById(@PathVariable Long id) {
         return ResponseEntity.ok(arenaService.getArenaById(id));

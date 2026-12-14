@@ -37,6 +37,9 @@ class ArenaServiceTest {
     @Mock
     private ArenaRepository arenaRepository;
 
+    @Mock
+    private BookingClient bookingClient;
+
     @InjectMocks
     private ArenaService arenaService;
 
@@ -340,6 +343,20 @@ class ArenaServiceTest {
     }
 
     @Test
+    @DisplayName("Sport-only BADMINTON search includes BOTH arenas")
+    void getArenasBySport_badminton_includesBoth() {
+        when(arenaRepository.findBySportIn(List.of(Arena.Sport.BADMINTON, Arena.Sport.BOTH)))
+                .thenReturn(List.of(
+                        arena(2L, Arena.Sport.BOTH, "Lucknow"),
+                        arena(3L, Arena.Sport.BADMINTON, "Lucknow")));
+
+        List<ArenaResponse> found = arenaService.getArenasBySport(Arena.Sport.BADMINTON);
+
+        assertThat(found).extracting(ArenaResponse::getId).containsExactlyInAnyOrder(2L, 3L);
+        verify(arenaRepository).findBySportIn(List.of(Arena.Sport.BADMINTON, Arena.Sport.BOTH));
+    }
+
+    @Test
     @DisplayName("Sport-only BOTH search returns only BOTH arenas")
     void getArenasBySport_both_returnsOnlyBoth() {
         when(arenaRepository.findBySportIn(List.of(Arena.Sport.BOTH, Arena.Sport.BOTH)))
@@ -432,6 +449,58 @@ class ArenaServiceTest {
 
         assertThatThrownBy(() -> arenaService.deleteArena(1L, 99L))
                 .isInstanceOf(UnauthorizedArenaAccessException.class);
+        verify(arenaRepository, never()).delete(any(Arena.class));
+    }
+
+    // ── Slice 3: owner dashboard ─────────────────────────────────
+
+    @Test
+    @DisplayName("getMyArenas returns only the caller's arenas, with ownerId")
+    void getMyArenas_onlyOwn() {
+        when(arenaRepository.findByOwnerId(10L)).thenReturn(List.of(
+                arena(1L, Arena.Sport.FOOTBALL, "Varanasi"),
+                arena(2L, Arena.Sport.BADMINTON, "Lucknow")));
+
+        var mine = arenaService.getMyArenas(10L, "ARENA_OWNER");
+
+        assertThat(mine).hasSize(2);
+        assertThat(mine).allSatisfy(a -> assertThat(a.getOwnerId()).isEqualTo(10L));
+        verify(arenaRepository).findByOwnerId(10L);
+    }
+
+    @Test
+    @DisplayName("A PLAYER cannot list owner arenas")
+    void getMyArenas_player_throws() {
+        assertThatThrownBy(() -> arenaService.getMyArenas(10L, "PLAYER"))
+                .isInstanceOf(UnauthorizedArenaAccessException.class);
+        verify(arenaRepository, never()).findByOwnerId(any());
+    }
+
+    @Test
+    @DisplayName("Delete is refused (409) when future bookings exist")
+    void deleteArena_futureBookings_throws() {
+        when(arenaRepository.findById(1L)).thenReturn(
+                Optional.of(arena(1L, Arena.Sport.FOOTBALL, "Varanasi")));
+        when(bookingClient.upcomingBookingCount(1L)).thenReturn(2L);
+
+        assertThatThrownBy(() -> arenaService.deleteArena(1L, 10L))
+                .isInstanceOf(com.arenafinder.arena.exception.ArenaException
+                        .ArenaHasFutureBookingsException.class);
+        verify(arenaRepository, never()).delete(any(Arena.class));
+    }
+
+    @Test
+    @DisplayName("Delete fails closed when booking-service is unreachable")
+    void deleteArena_bookingServiceDown_failsClosed() {
+        when(arenaRepository.findById(1L)).thenReturn(
+                Optional.of(arena(1L, Arena.Sport.FOOTBALL, "Varanasi")));
+        when(bookingClient.upcomingBookingCount(1L)).thenThrow(
+                new com.arenafinder.arena.exception.ArenaException
+                        .BookingServiceUnavailableException(new RuntimeException("down")));
+
+        assertThatThrownBy(() -> arenaService.deleteArena(1L, 10L))
+                .isInstanceOf(com.arenafinder.arena.exception.ArenaException
+                        .BookingServiceUnavailableException.class);
         verify(arenaRepository, never()).delete(any(Arena.class));
     }
 }

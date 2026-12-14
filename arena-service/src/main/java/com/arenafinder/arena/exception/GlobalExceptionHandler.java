@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
@@ -11,7 +12,9 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+import com.arenafinder.arena.exception.ArenaException.ArenaHasFutureBookingsException;
 import com.arenafinder.arena.exception.ArenaException.ArenaNotFoundException;
+import com.arenafinder.arena.exception.ArenaException.BookingServiceUnavailableException;
 import com.arenafinder.arena.exception.ArenaException.UnauthorizedArenaAccessException;
 
 import lombok.extern.slf4j.Slf4j;
@@ -32,12 +35,36 @@ public class GlobalExceptionHandler {
         return buildError(HttpStatus.FORBIDDEN, ex.getMessage());
     }
 
+    @ExceptionHandler(ArenaHasFutureBookingsException.class)
+    public ResponseEntity<ErrorResponse> handleHasFutureBookings(
+            ArenaHasFutureBookingsException ex) {
+        return buildError(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(BookingServiceUnavailableException.class)
+    public ResponseEntity<ErrorResponse> handleBookingUnavailable(
+            BookingServiceUnavailableException ex) {
+        return buildError(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
     // Bad enum values (e.g. ?sport=BASKETBALL, which is not in the
     // Sport enum) and bad coordinates/ranges arrive here as
     // IllegalArgumentException. Without this handler they became 500s.
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ErrorResponse> handleIllegalArgument(IllegalArgumentException ex) {
         return buildError(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    // The unique index on (lower(name), lower(city)) created in
+    // data.sql (duplicate-seed fix) also guards the owner API:
+    // creating or renaming to a name+city that already exists is
+    // a 409 with a plain explanation, not a 500.
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ErrorResponse> handleDataIntegrityViolation(
+            DataIntegrityViolationException ex) {
+        log.warn("Data integrity violation: {}", ex.getMessage());
+        return buildError(HttpStatus.CONFLICT,
+                "An arena with this name already exists in this city");
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

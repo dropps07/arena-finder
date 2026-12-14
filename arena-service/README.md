@@ -12,7 +12,8 @@ Arenas (sports turfs): create, list, search, update, delete.
 | GET | `/arenas/city/{city}` | public | |
 | POST | `/arenas` | JWT + `ARENA_OWNER` | Body: `CreateArenaRequest` (validated — see below) |
 | PUT | `/arenas/{id}` | JWT, owner only | Partial update; same validation as create |
-| DELETE | `/arenas/{id}` | JWT, owner only | Known gap: does not check for existing bookings (see CHANGES.md) |
+| GET | `/arenas/mine` | JWT + `ARENA_OWNER` | Caller's own arenas (not public, unlike other GETs) |
+| DELETE | `/arenas/{id}` | JWT, owner only | 409 if future bookings exist; fails closed (503) if booking-service is down |
 
 `Sport` is `FOOTBALL | BADMINTON | BOTH`. A `BOTH` arena matches any
 sport filter. The old nearby filter compared the sport name exactly,
@@ -36,9 +37,12 @@ and `UpdateArenaRequest` had no validation at all.
 | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5434/arena_db` |
 | `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` | `arena_user` / `arena_pass` |
 
-Seed data: `src/main/resources/data.sql` — 3 arenas (Varanasi ×2,
-Mumbai ×1) and 2 users (`player@arena.com`, `owner@arena.com`, both
-`password123`, BCrypt-hashed).
+Seed data: `src/main/resources/data.sql` — 26 arenas, ALL owned by
+the owner account (id 2, `owner@arena.com` / `password123`; player
+is `player@arena.com`). Existing local DBs need
+`docker compose down -v` once to pick up the seed-ownership fix.
+Config: `BOOKING_SERVICE_URL` (default `http://localhost:8083`) for
+the delete guard.
 
 ## Run / test
 
@@ -49,3 +53,13 @@ mvn spring-boot:run -pl arena-service
 
 Tests: `ArenaServiceTest` (10 tests) — role enforcement, coordinate/
 time validation, nearby `BOTH` inclusion, owner-only update/delete.
+
+## Cache + observability
+
+List/search reads are cached in Redis (Spring Cache, 5-min TTL,
+`ARENA_CACHE_TTL`); create/update/delete evict. Nearby is not cached.
+Redis is optional: if it is down, requests fall through to Postgres
+and health stays UP (`SPRING_CACHE_TYPE=none` disables caching;
+`REDIS_HOST`/`REDIS_PORT` default `localhost:6379`). Actuator:
+health (liveness/readiness) + info + metrics only. `X-Request-Id`
+from the gateway is echoed and put in the log MDC.

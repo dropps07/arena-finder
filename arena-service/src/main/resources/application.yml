@@ -11,16 +11,37 @@ spring:
     jpa:
         hibernate:
             ddl-auto: update
-        show-sql: true
+        show-sql: ${SHOW_SQL:false}
         defer-datasource-initialization: true
         properties:
             hibernate:
-                format_sql: true
+                format_sql: false
                 dialect: org.hibernate.dialect.PostgreSQLDialect
 
     sql:
         init:
             mode: always
+
+    # Arena search cache. SPRING_CACHE_TYPE=none disables caching;
+    # Redis being down does NOT fail requests (CacheConfig error
+    # handler falls through to Postgres). Short timeouts so a dead
+    # Redis adds milliseconds, not seconds, to a request.
+    cache:
+        type: ${SPRING_CACHE_TYPE:redis}
+    data:
+        redis:
+            host: ${REDIS_HOST:localhost}
+            port: ${REDIS_PORT:6379}
+            timeout: 500ms
+            connect-timeout: 500ms
+
+# Booking Service URL for the delete guard (slice 3).
+booking-service:
+    url: ${BOOKING_SERVICE_URL:http://localhost:8083}
+
+arena:
+    cache:
+        ttl: ${ARENA_CACHE_TTL:PT5M}
 
 server:
     port: ${SERVER_PORT:8082}
@@ -29,14 +50,32 @@ management:
     endpoints:
         web:
             exposure:
-                include: health,info
+                # health/info/metrics only — never env/beans/heapdump.
+                # Metrics are not routed through the gateway; scrape
+                # them on the service port / internal network only.
+                include: health,info,metrics
+    endpoint:
+        health:
+            show-details: never
+            probes:
+                enabled: true
+    health:
+        # The cache is optional: a dead Redis must not mark the
+        # service DOWN (Docker healthcheck / readiness would pull a
+        # perfectly healthy service out of rotation).
+        redis:
+            enabled: false
 
 springdoc:
     swagger-ui:
         path: /swagger-ui.html
 
 logging:
+    pattern:
+        # requestId comes from CorrelationIdFilter (MDC), set by the
+        # gateway — grep one ID across gateway + service logs.
+        console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] [%X{requestId:-}] %logger{36} - %msg%n"
     level:
-        com.arenafinder: DEBUG
+        com.arenafinder: ${LOG_LEVEL:INFO}
         org.springframework: INFO
-        org.hibernate.SQL: DEBUG
+        org.hibernate.SQL: WARN

@@ -1,5 +1,7 @@
 package com.arenafinder.arena.dto;
 
+import java.io.Serializable;
+
 import com.arenafinder.arena.model.Arena;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
@@ -24,6 +26,7 @@ public class ArenaDTOs {
         private String name;
 
         @NotBlank(message = "Address is required")
+        @Size(max = 300, message = "Address must be at most 300 characters")
         private String address;
 
         @NotBlank(message = "Opening time is required")
@@ -35,6 +38,7 @@ public class ArenaDTOs {
         private String closeTime;
 
         @NotBlank(message = "City is required")
+        @Size(max = 80, message = "City must be at most 80 characters")
         private String city;
 
         @NotNull(message = "Longitude is required")
@@ -49,6 +53,7 @@ public class ArenaDTOs {
 
         @NotNull(message = "Price per hour is required")
         @Min(value = 1, message = "Price per hour must be at least 1")
+        @DecimalMax(value = "100000.0", message = "Price per hour is unreasonably high")
         private Double pricePerHour;
 
         @NotNull(message = "Sport is required")
@@ -76,6 +81,7 @@ public class ArenaDTOs {
 
         // Self-hosted photo path, e.g. "images/turfs/forza-football.jpg".
         @Size(max = 200, message = "Photo URL must be at most 200 characters")
+        @Pattern(regexp = "^(images/[A-Za-z0-9._/-]+|https://[^\\s]+)$", message = "Photo URL must be a local image path or https URL")
         private String photoUrl;
     }
 
@@ -84,8 +90,10 @@ public class ArenaDTOs {
         @Size(max = 100, message = "Arena name must be at most 100 characters")
         private String name;
 
+        @Size(max = 300, message = "Address must be at most 300 characters")
         private String address;
 
+        @Size(max = 80, message = "City must be at most 80 characters")
         private String city;
 
         @DecimalMin(value = "-90.0", message = "Latitude must be between -90 and 90")
@@ -105,6 +113,7 @@ public class ArenaDTOs {
         private String closeTime;
 
         @Min(value = 1, message = "Price per hour must be at least 1")
+        @DecimalMax(value = "100000.0", message = "Price per hour is unreasonably high")
         private Double pricePerHour;
 
         // Optional detail-page fields (null = leave unchanged).
@@ -125,17 +134,28 @@ public class ArenaDTOs {
         private Integer reviewCount;
 
         @Size(max = 200, message = "Photo URL must be at most 200 characters")
+        @Pattern(regexp = "^(images/[A-Za-z0-9._/-]+|https://[^\\s]+)$", message = "Photo URL must be a local image path or https URL")
         private String photoUrl;
     }
 
     @Data
-    public static class ArenaResponse {
+    public static class ArenaResponse implements Serializable {
+        // Cached in Redis as JSON; Serializable keeps the DTO usable
+        // with any Spring Cache provider.
+        private static final long serialVersionUID = 1L;
+
         private Long id;
+
+        /** Slice 3: who owns this arena. The frontend uses it to
+         *  show owner controls; /arenas/mine filters by it. */
+        private Long ownerId;
 
         private String name;
 
+        @Size(max = 300, message = "Address must be at most 300 characters")
         private String address;
 
+        @Size(max = 80, message = "City must be at most 80 characters")
         private String city;
 
         private Double longitude;

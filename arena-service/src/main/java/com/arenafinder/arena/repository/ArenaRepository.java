@@ -21,4 +21,7 @@ public interface ArenaRepository extends JpaRepository<Arena, Long> {
     List<Arena> findBySportIn(List<Arena.Sport> sports);
 
     boolean existsBySport(Arena.Sport sport);
+
+    /** Slice 3: the owner's own arenas (GET /arenas/mine). */
+    List<Arena> findByOwnerId(Long ownerId);
 }

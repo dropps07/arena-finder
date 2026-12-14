@@ -5,11 +5,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
+
+import com.arenafinder.arena.config.CacheConfig;
 
 import com.arenafinder.arena.dto.ArenaDTOs.ArenaResponse;
 import com.arenafinder.arena.dto.ArenaDTOs.CreateArenaRequest;
 import com.arenafinder.arena.dto.ArenaDTOs.UpdateArenaRequest;
+import com.arenafinder.arena.exception.ArenaException.ArenaHasFutureBookingsException;
 import com.arenafinder.arena.exception.ArenaException.ArenaNotFoundException;
 import com.arenafinder.arena.exception.ArenaException.UnauthorizedArenaAccessException;
 import com.arenafinder.arena.model.Arena;
@@ -24,8 +29,10 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 public class ArenaService {
     private final ArenaRepository arenaRepository;
+    private final BookingClient bookingClient;
 
     @Transactional
+    @CacheEvict(value = CacheConfig.ARENAS_CACHE, allEntries = true)
     public ArenaResponse createArena(CreateArenaRequest request, Long ownerId, String role) {
         // Only arena owners may list arenas. The old code let any
         // authenticated user create one — the gateway only proves who
@@ -62,6 +69,7 @@ public class ArenaService {
     private ArenaResponse mapToResponse(Arena arena) {
         ArenaResponse response = new ArenaResponse();
         response.setId(arena.getId());
+        response.setOwnerId(arena.getOwnerId());
         response.setName(arena.getName());
         response.setAddress(arena.getAddress());
         response.setCity(arena.getCity());
@@ -81,6 +89,7 @@ public class ArenaService {
     }
 
     // get one arena by id
+    @Cacheable(value = CacheConfig.ARENAS_CACHE, key = "'id:' + #id")
     public ArenaResponse getArenaById(Long id) {
         Arena arena = arenaRepository.findById(id)
                 .orElseThrow(() -> new ArenaNotFoundException(id));
@@ -92,12 +101,16 @@ public class ArenaService {
     // BOTH itself). The old exact findBySport never returned BOTH
     // arenas for a FOOTBALL or BADMINTON search; getArenasNearby
     // already included them, this path did not (CHANGES.md §13 B).
+    @Cacheable(value = CacheConfig.ARENAS_CACHE, key = "'sport:' + #sport")
     public List<ArenaResponse> getArenasBySport(Arena.Sport sport) {
         return arenaRepository.findBySportIn(List.of(sport, Arena.Sport.BOTH)).stream()
                 .map(this::mapToResponse)
                 .collect(Collectors.toList());
     }
 
+    // Deliberately NOT cached: lat/lng/radius make near-unique keys
+    // and each result carries a per-request distance. The list/search
+    // endpoints above are the cacheable read path (see CacheConfig).
     public List<ArenaResponse> getArenasNearby(Double lat, Double lng,
             Double radiusKm, String sport) {
         validateCoordinates(lat, lng);
@@ -174,6 +187,8 @@ public class ArenaService {
     // handled BOTH before this (CHANGES.md §13 B). The city lookup
     // is done first and the sport is filtered in memory, so no new
     // repository query was needed.
+    @Cacheable(value = CacheConfig.ARENAS_CACHE,
+            key = "'city-sport:' + (#city == null ? '' : #city.trim().toLowerCase()) + ':' + #sport")
     public List<ArenaResponse> getArenasByCityAndSport(String city, Arena.Sport sport) {
         return arenaRepository.findByCityIgnoreCase(normaliseCity(city)).stream()
                 .filter(a -> a.getSport() == sport || a.getSport() == Arena.Sport.BOTH)
@@ -182,6 +197,7 @@ public class ArenaService {
     }
 
     // get all arenas
+    @Cacheable(value = CacheConfig.ARENAS_CACHE, key = "'all'")
     public List<ArenaResponse> getAllArenas() {
         return arenaRepository.findAll().stream()
                 .map(this::mapToResponse)
@@ -190,6 +206,8 @@ public class ArenaService {
 
     // get by city — case-insensitive, leading/trailing whitespace trimmed,
     // so " lucknow " finds the Lucknow arenas too.
+    @Cacheable(value = CacheConfig.ARENAS_CACHE,
+            key = "'city:' + (#city == null ? '' : #city.trim().toLowerCase())")
     public List<ArenaResponse> getArenasByCity(String city) {
         return arenaRepository.findByCityIgnoreCase(normaliseCity(city)).stream()
                 .map(this::mapToResponse)
@@ -203,6 +221,7 @@ public class ArenaService {
 
     // update — only owner can update
     @Transactional
+    @CacheEvict(value = CacheConfig.ARENAS_CACHE, allEntries = true)
     public ArenaResponse updateArena(Long id, UpdateArenaRequest request, Long ownerId) {
         Arena arena = arenaRepository.findById(id)
                 .orElseThrow(() -> new ArenaNotFoundException(id));
@@ -258,13 +277,36 @@ public class ArenaService {
         return mapToResponse(arena);
     }
 
-    // delete — only owner can delete
+    /**
+     * Slice 3: the caller's own arenas. Deliberately NOT cached —
+     * it is per-owner and must reflect writes immediately; the
+     * public search cache is evicted on every write anyway.
+     */
+    public List<ArenaResponse> getMyArenas(Long ownerId, String role) {
+        if (!"ARENA_OWNER".equals(role)) {
+            throw new UnauthorizedArenaAccessException();
+        }
+        return arenaRepository.findByOwnerId(ownerId).stream()
+                .map(this::mapToResponse)
+                .collect(Collectors.toList());
+    }
+
+    // delete — only owner can delete, and never with future
+    // bookings (slice 3 guard: asks booking-service, fails closed
+    // if it is unreachable). Cache eviction still fires on success;
+    // a refused delete throws before eviction, so cached search
+    // results stay correct.
     @Transactional
+    @CacheEvict(value = CacheConfig.ARENAS_CACHE, allEntries = true)
     public void deleteArena(Long id, Long ownerId) {
         Arena arena = arenaRepository.findById(id)
                 .orElseThrow(() -> new ArenaNotFoundException(id));
         if (!arena.getOwnerId().equals(ownerId)) {
             throw new UnauthorizedArenaAccessException();
+        }
+        long upcoming = bookingClient.upcomingBookingCount(id);
+        if (upcoming > 0) {
+            throw new ArenaHasFutureBookingsException(id, upcoming);
         }
         arenaRepository.delete(arena);
         log.info("Arena deleted successfully with ID: {}", arena.getId());
