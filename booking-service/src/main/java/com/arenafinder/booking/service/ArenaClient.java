@@ -1,5 +1,6 @@
 package com.arenafinder.booking.service;
 
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -29,6 +30,13 @@ public interface ArenaClient {
 
     /** Empty when the arena does not exist. */
     Optional<ArenaInfo> getArena(Long arenaId);
+
+    /** Slice 4: arenas owned by this user (GET /arenas/mine with the
+     *  caller's identity headers forwarded service-to-service).
+     *  Ownership for owner bookings/revenue is enforced by
+     *  construction: booking-service only ever queries bookings for
+     *  arena ids this call returns. */
+    List<ArenaInfo> getMyArenas(Long ownerId, String role);
 
     /** The fields Booking Service actually needs — nothing more. */
     record ArenaInfo(Long id, String name, double pricePerHour, String openTime, String closeTime) {
@@ -65,6 +73,23 @@ class RestArenaClient implements ArenaClient {
             // Anything else (connection refused, 500, timeout) means the
             // Arena Service is unreachable — fail closed, do not book blind.
             log.warn("Arena Service call failed for arena {}: {}", arenaId, e.getMessage());
+            throw new ArenaServiceUnavailableException(e);
+        }
+    }
+
+    @Override
+    public List<ArenaInfo> getMyArenas(Long ownerId, String role) {
+        try {
+            ArenaInfo[] arenas = restClient.get()
+                    .uri("/arenas/mine")
+                    .header("X-User-Id", String.valueOf(ownerId))
+                    .header("X-User-Role", role == null ? "" : role)
+                    .retrieve()
+                    .body(ArenaInfo[].class);
+            return arenas == null ? List.of() : List.of(arenas);
+        } catch (RestClientException e) {
+            log.warn("Arena Service /arenas/mine call failed for owner {}: {}",
+                    ownerId, e.getMessage());
             throw new ArenaServiceUnavailableException(e);
         }
     }

@@ -7,10 +7,16 @@ hardening pass (see CHANGES.md).
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| POST | `/bookings` | Body `{arenaId, date, startTime, endTime}`. `date` must be today or later, times `HH:mm`, end after start |
+| POST | `/bookings` | Body `{arenaId, date, startTime, endTime}`. `date` must be today or later, times `HH:mm`, end after start. Optional `Idempotency-Key` header (see below) |
 | GET | `/bookings/{id}` | Owner only |
 | GET | `/bookings/my` | All bookings for the caller |
-| PUT | `/bookings/{id}/cancel` | Owner only; cancelling twice is a 409, not a 200 |
+| PUT | `/bookings/{id}/cancel` | Owner only; idempotent. Paid: refund per 12h policy (see CHANGES.md) |
+| POST | `/bookings/{id}/payments/order` | Razorpay order for a PENDING hold (idempotent) |
+| POST | `/bookings/{id}/payments/verify` | HMAC-verified confirm; idempotent replay |
+| POST | `/bookings/payments/webhook` | Public at gateway; webhook-signature verified |
+| GET | `/bookings/owner?from=&to=` | Bookings on caller's own arenas (ARENA_OWNER) |
+| GET | `/bookings/owner/revenue?from=&to=` | Revenue, CONFIRMED+PAID only, per arena |
+| GET | `/bookings/arena/{arenaId}` | Internal counts for arena delete guard |
 
 ## Booking rules, in order
 
@@ -28,10 +34,24 @@ hardening pass (see CHANGES.md).
 5. A `BOOKING_CREATED` event is published to Kafka topic
    `booking-events` after the save. The old code published nothing.
 
-Concurrency: the overlap check is a read-then-write, so `createBooking`
-runs at `SERIALIZABLE` isolation — PostgreSQL rejects the second
-concurrent writer. (That surfaces as a 500 today; a retry policy is a
-known follow-up — see CHANGES.md.)
+Concurrency + idempotency: the overlap check is a read-then-write, so
+two concurrent requests could both pass it. `createBooking` now takes
+a **database row lock** (`booking_locks`, `SELECT ... FOR UPDATE`)
+keyed by arena+day before re-checking overlap inside the transaction:
+exactly one concurrent overlapping create wins, the rest wait briefly
+and get a clean **409** (the old `SERIALIZABLE` approach aborted the
+second writer as a 500). The lock is in the database, so it works
+across service instances; different arenas/days never block each
+other. Clients may send an **`Idempotency-Key`** header (fresh UUID
+per attempt, reused only to retry that attempt): same key + same
+payload returns the original booking, same key + different payload is
+**422**, keys are scoped per user, and a unique
+`(userId, idempotencyKey)` constraint is the backstop. The header is
+optional — omitting it keeps the old behaviour. Frontend and the AI
+service both send keys. Proven by
+`BookingConcurrencyIdempotencyTest` (real DB, real threads: 8-way
+overlap race → 1 win / 7×409; 4 concurrent same-key retries → 1
+booking).
 
 ## Config
 
@@ -49,6 +69,14 @@ mvn test -pl booking-service -am
 mvn spring-boot:run -pl booking-service
 ```
 
-Tests: `BookingServiceTest` (8 tests) — overlap, exact duplicate,
+Payments: holds confirm only on verified Razorpay signature
+(synchronous verify + webhook reconciliation, both idempotent);
+refunds follow the 12h policy (full ≥12h, 50% <12h, none after
+start) and run before any state change. Needs `RAZORPAY_KEY_ID` /
+`RAZORPAY_KEY_SECRET` (test mode) or the service refuses to start;
+`RAZORPAY_WEBHOOK_SECRET` optional (webhooks need a public URL).
+See CHANGES.md slices 2–5.
+
+Tests: `BookingServiceTest` — overlap, exact duplicate,
 end ≤ start, unknown arena, price computation, pro-rata half hour,
 double-cancel, cross-user read. All mocks, no database/Kafka.

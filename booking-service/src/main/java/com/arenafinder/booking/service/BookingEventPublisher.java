@@ -26,6 +26,20 @@ import lombok.extern.slf4j.Slf4j;
  */
 public interface BookingEventPublisher {
     void publishBookingCreated(Booking booking);
+
+    /** Slice 2: signature/webhook verified, money captured. */
+    void publishPaymentSucceeded(Booking booking, String razorpayPaymentId);
+
+    /** Slice 2: Razorpay reported the payment failed; the booking
+     *  stays PENDING until its hold expires (user may retry). */
+    void publishPaymentFailed(Booking booking, String razorpayPaymentId);
+
+    /** Slice 5: booking cancelled (paid or unpaid). */
+    void publishBookingCancelled(Booking booking);
+
+    /** Slice 5: refund issued for a cancelled paid booking. */
+    void publishPaymentRefunded(Booking booking, String razorpayPaymentId,
+                                long refundAmountPaise);
 }
 
 @Component
@@ -44,8 +58,38 @@ class KafkaBookingEventPublisher implements BookingEventPublisher {
 
     @Override
     public void publishBookingCreated(Booking booking) {
+        publish(booking, "BOOKING_CREATED", null);
+    }
+
+    @Override
+    public void publishPaymentSucceeded(Booking booking, String razorpayPaymentId) {
+        publish(booking, "PAYMENT_SUCCEEDED", razorpayPaymentId);
+    }
+
+    @Override
+    public void publishPaymentFailed(Booking booking, String razorpayPaymentId) {
+        publish(booking, "PAYMENT_FAILED", razorpayPaymentId);
+    }
+
+    @Override
+    public void publishBookingCancelled(Booking booking) {
+        publish(booking, "BOOKING_CANCELLED", null);
+    }
+
+    @Override
+    public void publishPaymentRefunded(Booking booking, String razorpayPaymentId,
+                                       long refundAmountPaise) {
+        publish(booking, "PAYMENT_REFUNDED", razorpayPaymentId, refundAmountPaise);
+    }
+
+    private void publish(Booking booking, String event, String razorpayPaymentId) {
+        publish(booking, event, razorpayPaymentId, null);
+    }
+
+    private void publish(Booking booking, String event, String razorpayPaymentId,
+                         Long refundAmountPaise) {
         try {
-            String payload = objectMapper.writeValueAsString(new BookingCreatedEvent(
+            String payload = objectMapper.writeValueAsString(new BookingEvent(
                     booking.getId(),
                     booking.getArenaId(),
                     booking.getUserId(),
@@ -53,18 +97,20 @@ class KafkaBookingEventPublisher implements BookingEventPublisher {
                     booking.getStartTime(),
                     booking.getEndTime(),
                     booking.getTotalPrice(),
-                    "BOOKING_CREATED"));
+                    event,
+                    razorpayPaymentId,
+                    refundAmountPaise));
             // Keyed by arena id so events for one arena stay ordered.
             kafkaTemplate.send(TOPIC, String.valueOf(booking.getArenaId()), payload);
-            log.info("Published BOOKING_CREATED event for booking {}", booking.getId());
+            log.info("Published {} event for booking {}", event, booking.getId());
         } catch (JsonProcessingException e) {
             // Serialisation of our own event must never break a booking
             // that is already saved — log it and move on.
-            log.error("Failed to serialise BOOKING_CREATED event for booking {}", booking.getId(), e);
+            log.error("Failed to serialise {} event for booking {}", event, booking.getId(), e);
         }
     }
 
-    record BookingCreatedEvent(
+    record BookingEvent(
             Long bookingId,
             Long arenaId,
             Long userId,
@@ -72,6 +118,8 @@ class KafkaBookingEventPublisher implements BookingEventPublisher {
             String startTime,
             String endTime,
             Double totalPrice,
-            String event) {
+            String event,
+            String razorpayPaymentId,
+            Long refundAmountPaise) {
     }
 }

@@ -1,7 +1,9 @@
 package com.arenafinder.booking.repository;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -15,6 +17,11 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
 
     List<Booking> findByUserId(Long userId);
 
+    /** The booking a given Idempotency-Key already created for this
+     *  user, if any — the replay lookup. Keys are scoped per user,
+     *  so two users may reuse the same key value independently. */
+    Optional<Booking> findByUserIdAndIdempotencyKey(Long userId, String idempotencyKey);
+
     List<Booking> findByArenaId(Long arenaId);
 
     /** Booked (CONFIRMED) intervals for one arena on one day — the
@@ -26,7 +33,8 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
             Long arenaId, LocalDate date, Booking.Status status);
 
     /**
-     * OVERLAP check — the fix for double-booking.
+     * OVERLAP check — the fix for double-booking, extended for
+     * payment holds (slice 1).
      *
      * The old code only checked for an exact start-time match, so
      * 10:00–12:00 and 11:00–13:00 on the same arena and day both
@@ -36,18 +44,43 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
      * Times are zero-padded "HH:mm" strings (enforced by validation on
      * the DTO), so lexicographic comparison is chronological comparison.
      *
+     * A slot is blocked by a CONFIRMED booking, or by a PENDING
+     * booking whose 15-minute hold has not expired yet — otherwise two
+     * users could hold the same slot and both pay. An expired PENDING
+     * hold (holdExpiresAt in the past) blocks nothing, so the check
+     * stays correct even if the 5-minute sweeper has not run yet.
+     *
      * This check alone is not enough under concurrency: two requests can
      * both pass it and then both save. createBooking() therefore also
      * runs at SERIALIZABLE isolation, so the database rejects the second
      * concurrent writer. See BookingService.
      */
     @Query("SELECT COUNT(b) > 0 FROM Booking b WHERE b.arenaId = :arenaId "
-            + "AND b.date = :date AND b.status = :status "
+            + "AND b.date = :date "
+            + "AND ((b.status = :confirmed) "
+            + "OR (b.status = :pending AND b.holdExpiresAt > :now)) "
             + "AND b.startTime < :endTime AND b.endTime > :startTime")
-    boolean existsOverlappingBooking(
+    boolean existsOverlappingBookingIncludingHolds(
             @Param("arenaId") Long arenaId,
             @Param("date") LocalDate date,
-            @Param("status") Booking.Status status,
+            @Param("confirmed") Booking.Status confirmed,
+            @Param("pending") Booking.Status pending,
+            @Param("now") LocalDateTime now,
             @Param("startTime") String startTime,
             @Param("endTime") String endTime);
+
+    /**
+     * PENDING bookings whose hold has expired — the input to the
+     * 5-minute sweeper (PaymentService.expireHolds). CONFIRMED
+     * bookings never have a live hold, so only PENDING rows are
+     * ever returned.
+     */
+    /** Slice 4: bookings across all arenas an owner owns, in a
+     *  date range, chronological. Caller must pass a non-empty list
+     *  (empty IN lists are not portable SQL). */
+    List<Booking> findByArenaIdInAndDateBetweenOrderByDateAscStartTimeAsc(
+            List<Long> arenaIds, LocalDate from, LocalDate to);
+
+    List<Booking> findByHoldExpiresAtBeforeAndStatus(
+            LocalDateTime holdExpiresAt, Booking.Status status);
 }

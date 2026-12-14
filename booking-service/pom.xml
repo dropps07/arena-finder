@@ -58,6 +58,37 @@
             <version>2.3.0</version>
         </dependency>
 
+        <!--
+            Razorpay (slice 1: order creation + signature verification).
+            The SDK pulls in org.json:json:20231013 (old, flagged) — a
+            direct org.json dependency pins a current version instead,
+            so the old one never lands on the classpath.
+        -->
+        <dependency>
+            <groupId>com.razorpay</groupId>
+            <artifactId>razorpay-java</artifactId>
+            <version>1.4.10</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.json</groupId>
+            <artifactId>json</artifactId>
+            <version>20260814</version>
+        </dependency>
+
+        <!--
+            H2 for the concurrency/idempotency integration test only.
+            The test runs the real JPA repositories and SELECT ...
+            FOR UPDATE lock rows against an in-memory database, so
+            "exactly one of N concurrent requests wins" is proven,
+            not mocked. Production stays PostgreSQL.
+        -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
+
     </dependencies>
 
     <build>

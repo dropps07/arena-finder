@@ -42,6 +42,19 @@ public class BookingException {
         }
     }
 
+    /**
+     * An Idempotency-Key was reused with a different payload than it
+     * first created a booking for. 422 (not 409): the request is
+     * well-formed, but it conflicts with what the key already means.
+     * The client must generate a fresh key for a new booking.
+     */
+    @ResponseStatus(HttpStatus.UNPROCESSABLE_ENTITY)
+    public static class IdempotencyKeyReuseException extends RuntimeException {
+        public IdempotencyKeyReuseException() {
+            super("Idempotency-Key was already used with a different booking request");
+        }
+    }
+
     /** The Arena Service could not be reached, so the booking cannot be verified. */
     @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
     public static class ArenaServiceUnavailableException extends RuntimeException {

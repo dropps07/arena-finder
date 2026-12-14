@@ -46,10 +46,34 @@ public class GlobalExceptionHandler {
         return buildError(HttpStatus.CONFLICT, ex.getMessage());
     }
 
+    @ExceptionHandler(BookingException.IdempotencyKeyReuseException.class)
+    public ResponseEntity<ErrorResponse> handleIdempotencyKeyReuse(
+            BookingException.IdempotencyKeyReuseException ex) {
+        return buildError(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage());
+    }
+
     @ExceptionHandler(BookingException.ArenaServiceUnavailableException.class)
     public ResponseEntity<ErrorResponse> handleArenaUnavailable(
             BookingException.ArenaServiceUnavailableException ex) {
         return buildError(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
+    @ExceptionHandler(PaymentException.PaymentFailedException.class)
+    public ResponseEntity<ErrorResponse> handlePaymentFailed(
+            PaymentException.PaymentFailedException ex) {
+        return buildError(HttpStatus.PAYMENT_REQUIRED, ex.getMessage());
+    }
+
+    @ExceptionHandler(PaymentException.PaymentNotFoundException.class)
+    public ResponseEntity<ErrorResponse> handlePaymentNotFound(
+            PaymentException.PaymentNotFoundException ex) {
+        return buildError(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(PaymentException.BookingNotPayableException.class)
+    public ResponseEntity<ErrorResponse> handleBookingNotPayable(
+            PaymentException.BookingNotPayableException ex) {
+        return buildError(HttpStatus.CONFLICT, ex.getMessage());
     }
 
     // Service-layer validation (e.g. endTime <= startTime, bad time

@@ -11,11 +11,11 @@ spring:
   jpa:
     hibernate:
       ddl-auto: update
-    show-sql: true
+    show-sql: ${SHOW_SQL:false}
     defer-datasource-initialization: true
     properties:
       hibernate:
-        format_sql: true
+        format_sql: false
         dialect: org.hibernate.dialect.PostgreSQLDialect
 
   sql:
@@ -34,6 +34,16 @@ spring:
 arena-service:
   url: ${ARENA_SERVICE_URL:http://localhost:8082}
 
+# Razorpay test-mode keys (slice 1). No defaults — the gateway bean
+# fails fast with a clear message if these are unset (same pattern as
+# the JWT secret). Test keys are free at razorpay.com → Settings →
+# API Keys; see .env.example. The webhook secret is only used from
+# slice 2 (webhook reconciliation), so it is not validated at startup.
+razorpay:
+  key-id: ${RAZORPAY_KEY_ID:}
+  key-secret: ${RAZORPAY_KEY_SECRET:}
+  webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
+
 server:
   port: ${SERVER_PORT:8083}
 
@@ -41,14 +51,26 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        # health/info/metrics only — never env/beans/heapdump.
+        # Metrics are not routed through the gateway; scrape them
+        # on the service port / internal network only.
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
 
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
 
 logging:
+  pattern:
+    # requestId comes from CorrelationIdFilter (MDC), set by the
+    # gateway — grep one ID across gateway + service logs.
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] [%X{requestId:-}] %logger{36} - %msg%n"
   level:
-    com.arenafinder: DEBUG
+    com.arenafinder: ${LOG_LEVEL:INFO}
     org.springframework: INFO
-    org.hibernate.SQL: DEBUG
+    org.hibernate.SQL: WARN
