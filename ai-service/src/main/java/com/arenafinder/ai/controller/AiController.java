@@ -11,6 +11,8 @@ import com.arenafinder.ai.service.AiRecommendationService;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -48,7 +50,7 @@ public class AiController {
             // entry point; services must not be exposed publicly.
             @RequestHeader(value = "X-User-Id", required = false) Long userId) {
         log.info("Received AI chat request");
-        return aiService.answer(request.getMessage(), userId)
+        return aiService.answer(request.getMessage(), userId, request.getSessionId())
                 .map(answer -> ResponseEntity.ok(new ChatResponse(answer.text(), answer.fallback())));
     }
 
@@ -57,7 +59,12 @@ public class AiController {
     @AllArgsConstructor
     public static class ChatRequest {
         @NotBlank(message = "Message is required")
+        @Size(max = 1000, message = "Message must be at most 1000 characters")
         private String message;
+        /** Stable per-browser-session id so slots survive across turns. Optional for old clients. */
+        @Size(max = 64, message = "Session id is too long")
+        @Pattern(regexp = "[A-Za-z0-9_-]*", message = "Session id has invalid characters")
+        private String sessionId;
     }
 
     @Data
@@ -65,7 +72,7 @@ public class AiController {
     @AllArgsConstructor
     public static class ChatResponse {
         private String response;
-        /** true when the reply came from the local engine, not the LLM. */
+        /** Kept for compatibility; replies are deterministic now, always true. */
         private boolean fallback;
     }
 }

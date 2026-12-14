@@ -84,6 +84,10 @@ public class BookingClient {
         return bookingClient.post()
                 .uri("/bookings")
                 .header("X-User-Id", String.valueOf(userId))
+                // Fresh key per booking attempt: if this call is ever
+                // retried at the HTTP layer, the booking service
+                // returns the original booking instead of duplicating.
+                .header("Idempotency-Key", java.util.UUID.randomUUID().toString())
                 .bodyValue(Map.of(
                         "arenaId", arenaId,
                         "date", date.format(DateTimeFormatter.ISO_LOCAL_DATE),
@@ -103,10 +107,18 @@ public class BookingClient {
     public record BookedSlot(String startTime, String endTime) {
     }
 
-    /** What POST /bookings returns (BookingResponse). */
+    /**
+     * What POST /bookings returns (BookingResponse). Since slice 1 a
+     * new booking is a PENDING hold, not a confirmation: status is
+     * "PENDING", paymentStatus "UNPAID", and holdExpiresAt is when
+     * the 15-minute hold ends. Unknown/missing fields stay null —
+     * Jackson tolerates them — so this record keeps working if the
+     * booking service adds more fields.
+     */
     public record CreatedBooking(
             Long id, Long arenaId, Long userId, String date,
-            String startTime, String endTime, String status, Double totalPrice) {
+            String startTime, String endTime, String status, Double totalPrice,
+            String paymentStatus, String holdExpiresAt) {
     }
 
     /** One of the user's own bookings, as returned by GET /bookings/my. */
