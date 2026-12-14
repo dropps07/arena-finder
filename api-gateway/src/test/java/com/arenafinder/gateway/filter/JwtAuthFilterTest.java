@@ -168,6 +168,87 @@ class JwtAuthFilterTest {
         verify(chain, never()).filter(any());
     }
 
+
+    @Test
+    @DisplayName("Razorpay webhook is public (signature-verified downstream), identity stripped")
+    void filter_webhook_publicAndStripped() {
+        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        whenChain(chain);
+        MockServerHttpRequest request = MockServerHttpRequest.post("/bookings/payments/webhook")
+                .header("X-User-Id", "999")
+                .header("X-Razorpay-Signature", "sig")
+                .build();
+        filter.filter(MockServerWebExchange.from(request), chain).block();
+        ArgumentCaptor<ServerWebExchange> captor =
+                ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(captor.capture());
+        assertThat(captor.getValue().getRequest().getHeaders().get("X-User-Id")).isNull();
+        assertThat(captor.getValue().getRequest().getHeaders()
+                .getFirst("X-Razorpay-Signature")).isEqualTo("sig");
+    }
+
+    @Test
+    @DisplayName("GET /arenas/mine is NOT public (needs verified identity)")
+    void filter_arenasMine_requiresToken() {
+        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        whenChain(chain);
+        MockServerWebExchange exchange = exchange("/arenas/mine", null);
+        filter.filter(exchange, chain).block();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    @DisplayName("Public arena browsing strips spoofed identity headers")
+    void filter_publicArenas_stripsIdentity() {
+        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        whenChain(chain);
+        MockServerHttpRequest request = MockServerHttpRequest.get("/arenas")
+                .header("X-User-Id", "999").header("X-User-Role", "ARENA_OWNER").build();
+        filter.filter(MockServerWebExchange.from(request), chain).block();
+        ArgumentCaptor<ServerWebExchange> captor =
+                ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(captor.capture());
+        assertThat(captor.getValue().getRequest().getHeaders().get("X-User-Id")).isNull();
+        assertThat(captor.getValue().getRequest().getHeaders().get("X-User-Role")).isNull();
+    }
+
+
+    @Test
+    @DisplayName("httpOnly cookie token authenticates and injects identity")
+    void filter_cookieToken_passes() {
+        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        whenChain(chain);
+        MockServerHttpRequest request = MockServerHttpRequest.get("/bookings/my")
+                .cookie(new org.springframework.http.HttpCookie("af_token", validToken(7L, "PLAYER")))
+                .build();
+        filter.filter(MockServerWebExchange.from(request), chain).block();
+        ArgumentCaptor<ServerWebExchange> captor = ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(captor.capture());
+        assertThat(captor.getValue().getRequest().getHeaders().get("X-User-Id")).containsExactly("7");
+    }
+
+    @Test
+    @DisplayName("Cookie-authenticated mutation without CSRF header is 403; with it passes")
+    void filter_cookieMutation_requiresCsrfHeader() {
+        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        whenChain(chain);
+        String token = validToken(7L, "PLAYER");
+        MockServerWebExchange noHeader = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/bookings")
+                        .cookie(new org.springframework.http.HttpCookie("af_token", token)).build());
+        filter.filter(noHeader, chain).block();
+        assertThat(noHeader.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        verify(chain, never()).filter(any());
+
+        MockServerWebExchange withHeader = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/bookings")
+                        .cookie(new org.springframework.http.HttpCookie("af_token", token))
+                        .header("X-CSRF-Protection", "1").build());
+        filter.filter(withHeader, chain).block();
+        verify(chain).filter(any());
+    }
+
     private static void whenChain(GatewayFilterChain chain) {
         org.mockito.Mockito.when(chain.filter(any()))
                 .thenReturn(Mono.empty());

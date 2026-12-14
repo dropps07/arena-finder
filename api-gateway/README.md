@@ -42,9 +42,10 @@ so exposing them publicly would let anyone impersonate any user).
 
 ## CORS
 
-`spring.cloud.gateway.globalcors` allows all origins/methods/headers
-in `application.yml`. That is **dev-only** — restrict
-`allowedOrigins` to the real frontend origin before any deployment.
+`spring.cloud.gateway.globalcors` allows only the origins in
+`CORS_ALLOWED_ORIGINS` (default `http://localhost:3000` and
+`http://127.0.0.1:3000`), with credentials for the httpOnly auth
+cookie. Set it to the real frontend origin(s) before deployment.
 Without any CORS config (the old state), browsers blocked every
 frontend `fetch` call outright.
 
@@ -59,3 +60,15 @@ Tests: `JwtAuthFilterTest` (7 tests) — no token → 401, public login
 passes, lookalike route is protected, valid token injects headers
 from the token (spoofed client headers are replaced), tampered token
 → 401, `GET /arenas` public, `POST /arenas` protected.
+
+## Rate limiting + correlation ID
+
+Filter order: correlation ID (-2) → JWT auth (-1) → rate limit (0).
+Rate limiting is a token bucket per user (from the verified token)
+or per IP on public routes: burst 300, refill 10/sec by default
+(`RATE_LIMIT_CAPACITY`, `RATE_LIMIT_REFILL_PER_SECOND`). Over limit
+→ 429 + `Retry-After`; health probes exempt. Buckets are in-memory
+(per gateway instance — Redis-backed buckets are the scale-out
+step). Every request gets an `X-Request-Id` (validated, forwarded
+downstream, echoed on the response) and a completion log line.
+Actuator health probes are public; metrics still need a JWT.

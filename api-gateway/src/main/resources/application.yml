@@ -4,18 +4,18 @@ spring:
 
     cloud:
         gateway:
-            # CORS — the browser frontend (served from :3000, or from
-            # GitHub Pages) is a different origin from the gateway.
-            # Without this, browsers block every fetch call, so the
-            # frontend can never talk to the API at all.
-            # Dev-only: allows any origin. Restrict allowedOrigins to
-            # your real frontend origin before deploying anywhere.
+            # CORS — explicit origins only (credentials are allowed for
+            # the httpOnly auth cookie, so "*" would be unsafe/invalid).
+            # Comma-separated env override for deployed frontends.
             globalcors:
                 cors-configurations:
                     '[/**]':
-                        allowedOrigins: "*"
+                        allowedOrigins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://127.0.0.1:3000}
                         allowedMethods: [GET, POST, PUT, DELETE, OPTIONS]
-                        allowedHeaders: [Authorization, Content-Type, X-User-Id, X-User-Role]
+                        allowedHeaders: [Authorization, Content-Type, X-Request-Id, Idempotency-Key, X-CSRF-Protection]
+                        exposedHeaders: [X-Request-Id, Retry-After, X-RateLimit-Remaining]
+                        allowCredentials: true
+                        maxAge: 3600
             routes:
                 - id: auth-service
                   uri: ${AUTH_SERVICE_URL:http://localhost:8081}
@@ -43,13 +43,37 @@ server:
 jwt:
     secret: ${JWT_SECRET:local-dev-secret-must-be-at-least-32-characters-long}
 
+# Per-client token bucket (RateLimitFilter): burst capacity, then a
+# steady refill. Defaults = burst 300, sustained 600/min per user/IP
+# (normal SPA use must never trip this; env overrides for tighter limits).
+gateway:
+    rate-limit:
+        capacity: ${RATE_LIMIT_CAPACITY:300}
+        refill-per-second: ${RATE_LIMIT_REFILL_PER_SECOND:10}
+        # Brute-force guard for credential endpoints, per IP:
+        # burst 10, then 10/min sustained.
+        auth-capacity: ${AUTH_RATE_LIMIT_CAPACITY:10}
+        auth-refill-per-second: ${AUTH_RATE_LIMIT_REFILL_PER_SECOND:0.1667}
+
 management:
     endpoints:
         web:
             exposure:
-                include: health,info
+                # health/info/metrics only. /actuator/metrics still
+                # needs a JWT at the gateway (only health probes are
+                # public — see JwtAuthFilter).
+                include: health,info,metrics
+    endpoint:
+        health:
+            show-details: never
+            probes:
+                enabled: true
 
 logging:
     level:
-        com.arenafinder: DEBUG
-        org.springframework.cloud.gateway: DEBUG
+        # INFO by default: DEBUG in Spring Cloud Gateway's observation
+        # filters dumps full request headers, including Authorization.
+        com.arenafinder: ${LOG_LEVEL:INFO}
+        org.springframework.cloud.gateway: WARN
+        org.springframework.cloud.gateway.filter.headers.ObservedRequestHttpHeadersFilter: WARN
+        org.springframework.cloud.gateway.filter.headers.ObservedResponseHttpHeadersFilter: WARN

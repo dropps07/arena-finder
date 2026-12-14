@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
+import org.springframework.http.HttpCookie;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
@@ -44,6 +45,10 @@ import reactor.core.publisher.Mono;
  *   set them from the verified token. Downstream services must still
  *   never be exposed publicly — this header is only trustworthy
  *   because the gateway is the single entry point.
+ * - Browser auth uses an httpOnly af_token cookie (JS cannot read it);
+ *   Bearer header remains for API clients/load tests. Cookie-authenticated
+ *   mutations require X-CSRF-Protection: 1 (custom header => CORS preflight,
+ *   so a cross-site form cannot forge them); SameSite=Lax is defence in depth.
  * - Public routes are matched EXACTLY. The old startsWith() match
  *   also made e.g. "/auth/login-evil" public. The one prefix rule is
  *   GET /arenas/**, which is read-only discovery and is public on
@@ -67,7 +72,14 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
     private static final List<String> PUBLIC_ROUTES = List.of(
             "/auth/login",
             "/auth/register",
-            "/actuator/health");
+            "/auth/logout",
+            "/actuator/health",
+            "/actuator/health/liveness",
+            "/actuator/health/readiness",
+            // Slice 2: Razorpay webhook. Razorpay has no JWT — security
+            // is the X-Razorpay-Signature HMAC verified in
+            // booking-service. Exact match only.
+            "/bookings/payments/webhook");
 
     // Read-only arena discovery is public too: people browse arenas
     // before signing up. Only GET is public — POST / PUT / DELETE
@@ -78,6 +90,12 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         String path = exchange.getRequest().getPath().toString();
         if (PUBLIC_ROUTES.contains(path)) {
             return true;
+        }
+        // /arenas/mine is the owner's own list — it needs the
+        // verified identity, so it is NOT public even though it is
+        // a GET under /arenas/.
+        if (path.equals("/arenas/mine")) {
+            return false;
         }
         return "GET".equalsIgnoreCase(exchange.getRequest().getMethod().name())
                 && (path.equals("/arenas") || path.startsWith("/arenas/"));
@@ -112,20 +130,36 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
 
         if (isPublicRoute(exchange)) {
             log.debug("Public route — passing through");
-            return chain.filter(exchange);
+            // Still strip client-supplied identity headers: a public
+            // route must never let a caller spoof X-User-Id into a
+            // downstream service.
+            ServerWebExchange stripped = exchange.mutate()
+                    .request(r -> r.headers(headers -> {
+                        headers.remove("X-User-Id");
+                        headers.remove("X-User-Role");
+                    }))
+                    .build();
+            return chain.filter(stripped);
         }
 
         String authHeader = exchange.getRequest()
                 .getHeaders().getFirst("Authorization");
-
-        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            log.debug("No Bearer token present");
+        boolean bearer = authHeader != null && authHeader.startsWith("Bearer ");
+        HttpCookie cookie = exchange.getRequest().getCookies().getFirst("af_token");
+        String token = bearer ? authHeader.substring(7)
+                : (cookie != null ? cookie.getValue() : null);
+        if (token == null || token.isBlank()) {
             exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
             return exchange.getResponse().setComplete();
         }
-
-        String token = authHeader.substring(7);
-        log.debug("Bearer token present, length: {}", token.length());
+        String method = exchange.getRequest().getMethod().name();
+        if (!bearer && !method.equals("GET") && !method.equals("HEAD")
+                && !method.equals("OPTIONS")
+                && !"1".equals(exchange.getRequest().getHeaders()
+                        .getFirst("X-CSRF-Protection"))) {
+            exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
+            return exchange.getResponse().setComplete();
+        }
 
         try {
             Claims claims = Jwts.parser()
@@ -133,7 +167,6 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();
-            log.debug("Token valid — userId: {}", claims.getSubject());
 
             ServerWebExchange modifiedExchange = exchange.mutate()
                     .request(r -> r.headers(headers -> {
@@ -150,7 +183,6 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
             return chain.filter(modifiedExchange);
 
         } catch (JwtException e) {
-            log.debug("Token validation failed: {}", e.getMessage());
             exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
             return exchange.getResponse().setComplete();
         }
