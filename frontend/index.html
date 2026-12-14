@@ -3,47 +3,44 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Arena Finder — Premium AI-Powered Sports Arena Booking</title>
-    <!-- Google Fonts: Outfit & Inter -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://checkout.razorpay.com; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' http://localhost:8080 http://127.0.0.1:8080 https://api.razorpay.com https://checkout.razorpay.com; frame-src https://api.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta name="referrer" content="no-referrer">
+    <title>Arena Finder — book turfs and courts by the hour</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=Inter:wght@300;400;500;700&display=swap" rel="stylesheet">
-    <!-- FontAwesome for icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <!-- Custom Stylesheet -->
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <!-- Background Glow Elements -->
-    <div class="glow-bg-1"></div>
-    <div class="glow-bg-2"></div>
 
     <!-- Header Navigation — District-style sticky white bar -->
     <header class="navbar">
         <div class="logo">
-            <span class="logo-icon"><i class="fa-solid fa-circle-nodes"></i></span>
+            <span class="logo-icon"><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/></svg></span></span>
             <span class="logo-text">ARENA<span>FINDER</span></span>
         </div>
         <button class="location-pill" id="location-pill" type="button" title="Change city">
-            <span class="location-pill-icon"><i class="fa-solid fa-location-dot"></i></span>
+            <span class="location-pill-icon"><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11Z"/><circle cx="12" cy="10" r="2.6"/></svg></span></span>
             <span class="location-pill-text">
                 <span class="location-pill-city" id="location-city">Lucknow</span>
                 <span class="location-pill-sub">India</span>
             </span>
-            <span class="location-pill-chevron"><i class="fa-solid fa-chevron-down"></i></span>
+            <span class="location-pill-chevron"><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span></span>
         </button>
         <nav class="nav-links">
-            <a href="#" class="nav-link active" data-target="home-section"><i class="fa-solid fa-compass"></i> Discover</a>
-            <a href="#" class="nav-link" data-target="ai-section"><i class="fa-solid fa-wand-magic-sparkles"></i> AI Assistant</a>
-            <a href="#" class="nav-link" id="nav-bookings" data-target="bookings-section"><i class="fa-solid fa-calendar-check"></i> My Bookings</a>
+            <a href="#" class="nav-link active" data-target="home-section"><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-2 6-4-2 2-4z"/></svg></span> Discover</a>
+            <a href="#" class="nav-link" data-target="ai-section"><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 15 9M15 4v3M20 9h-3M18 4l-2 2"/></svg></span> Assistant</a>
+            <a href="#" class="nav-link" id="nav-bookings" data-target="bookings-section"><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4m-7 8 2 2 4-4"/></svg></span> My Bookings</a>
+            <a href="#" class="nav-link" id="nav-owner" data-target="owner-section" hidden><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V6M4 20h16M8 16l4-5 3 3 5-7"/></svg></span> Owner dashboard</a>
         </nav>
         <div class="header-actions">
             <button class="header-search-btn" id="btn-header-search" type="button" title="Search venues" aria-label="Search venues">
-                <i class="fa-solid fa-magnifying-glass"></i>
+                <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 5 5"/></svg></span>
             </button>
             <div class="auth-buttons" id="auth-header-container">
-                <button class="btn btn-outline" id="btn-login-open"><i class="fa-solid fa-arrow-right-to-bracket"></i> Login</button>
-                <button class="btn btn-primary" id="btn-register-open"><i class="fa-solid fa-user-plus"></i> Sign Up</button>
+                <button class="btn btn-outline" id="btn-login-open"><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/></svg></span> Log in</button>
+                <button class="btn btn-primary" id="btn-register-open"><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="4"/><path d="M3 20c1-4 4-6 7-6s6 2 7 6M19 5v6M16 8h6"/></svg></span> Sign up</button>
             </div>
         </div>
     </header>
@@ -60,31 +57,39 @@
             <!-- Listing title, in District form: "Football Turf Grounds
                  in Lucknow". Set by updateListingTitle() in app.js on
                  every search. -->
-            <h1 class="listing-title" id="listing-title">Sports Arenas</h1>
-            <p class="listing-count" id="listing-count"></p>
+            <div class="hero-band">
+                <svg class="pitch-lines" viewBox="0 0 600 220" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                    <line x1="430" y1="0" x2="430" y2="220"/>
+                    <circle cx="430" cy="110" r="72"/>
+                    <circle cx="430" cy="110" r="3" class="pitch-spot"/>
+                </svg>
+                <h1 class="listing-title" id="listing-title">Sports Arenas</h1>
+                <p class="hero-line">Floodlit turfs and courts, booked by the hour. Hold a slot for 15 minutes, pay, and play.</p>
+                <p class="listing-count" id="listing-count"></p>
+            </div>
 
             <!-- Search — city and sport. The header search icon and the
                  location pill both focus the city field here. -->
             <div class="search-panel" id="search-panel">
                 <div class="search-grid">
                     <div class="search-field">
-                        <label><i class="fa-solid fa-map-location-dot"></i> City / Location</label>
+                        <label><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2ZM9 4v14M15 6v14"/></svg></span> City</label>
                         <input type="text" id="search-city" placeholder="e.g. Lucknow, Pune, Bangalore" value="Lucknow">
                     </div>
                     <div class="search-field">
-                        <label><i class="fa-solid fa-volleyball"></i> Sport Type</label>
+                        <label><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3c3 3 3 7 0 10M3.5 9c4 1 7 4 8.5 8M20.5 9c-4 1-7 4-8.5 8"/></svg></span> Sport</label>
                         <select id="search-sport">
-                            <option value="">All Sports</option>
+                            <option value="">All sports</option>
                             <option value="FOOTBALL">Football</option>
                             <option value="BADMINTON">Badminton</option>
                         </select>
                     </div>
                     <div class="search-action">
                         <button class="btn btn-primary btn-full" id="btn-search">
-                            <i class="fa-solid fa-magnifying-glass"></i> Find Venues
+                            <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 5 5"/></svg></span> Find venues
                         </button>
                         <button class="btn btn-outline btn-full" id="btn-near-me" type="button">
-                            <i class="fa-solid fa-location-crosshairs"></i> Near me
+                            <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></span> Near me
                         </button>
                     </div>
                 </div>
@@ -93,10 +98,10 @@
             <!-- Filters row: Filters pill + quick sport chips -->
             <div class="filters-row">
                 <button class="filter-pill" id="btn-open-filters" type="button">
-                    <i class="fa-solid fa-sliders"></i> Filters <i class="fa-solid fa-chevron-down"></i>
+                    <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h9M18 7h1M5 17h3M12 17h7"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></span> Filters <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
                 </button>
                 <!-- Shown only in Near-me mode; clears it and restores the city search. -->
-                <button class="chip" id="btn-clear-near-me" type="button" hidden>✕ Clear near me</button>
+                <button class="chip" id="btn-clear-near-me" type="button" hidden>Clear near me</button>
                 <div class="filters-chips">
                     <button class="chip active" data-filter="all">All</button>
                     <button class="chip" data-filter="FOOTBALL">Football</button>
@@ -108,7 +113,7 @@
                 <!-- Arena Cards will be dynamically injected here -->
                 <div class="loader-container" id="arenas-loader">
                     <div class="spinner"></div>
-                    <p>Loading venues...</p>
+                    <p>Loading venues</p>
                 </div>
             </div>
         </section>
@@ -116,7 +121,7 @@
         <!-- Arena Detail Section (Playo-style venue page) -->
         <section id="arena-detail-section" class="app-section">
             <button class="btn btn-outline" id="btn-detail-back">
-                <i class="fa-solid fa-arrow-left"></i> Back to Discover
+                <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H5m6-6-6 6 6 6"/></svg></span> Back to venues
             </button>
             <div id="arena-detail-container">
                 <!-- Detail content is rendered by renderArenaDetail() in app.js -->
@@ -128,43 +133,47 @@
             <div class="ai-container">
                 <div class="ai-sidebar">
                     <div class="ai-sidebar-header">
-                        <i class="fa-solid fa-robot"></i>
+                        <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="2"/><path d="M12 8V4M8 4h8"/><circle cx="9.5" cy="13" r="1"/><circle cx="14.5" cy="13" r="1"/></svg></span>
                         <div>
-                            <h3>Arena AI Guide</h3>
-                            <p>Conversational Recommender</p>
+                            <h3>Ask for a venue</h3>
+                            <p>Tell it the game, city and budget. It can book when you are logged in.</p>
                         </div>
                     </div>
                     <div class="ai-suggestions">
-                        <h4>💡 Quick Queries</h4>
-                        <button class="suggestion-btn" data-query="Book me the cheapest football turf in Lucknow this Saturday 6-8pm">📅 Book the cheapest football turf in Lucknow this Saturday 6–8pm</button>
-                        <button class="suggestion-btn" data-query="Same as last time">🔁 Same as last time</button>
-                        <button class="suggestion-btn" data-query="Find a football turf in Lucknow under 600 INR/hr">⚽ Football turf in Lucknow under 600 INR</button>
-                        <button class="suggestion-btn" data-query="Where can I play Badminton in Lucknow?">🏸 Badminton courts in Lucknow</button>
-                        <button class="suggestion-btn" data-query="Show me the cheapest arena in Pune">🌆 Cheapest arena in Pune</button>
-                        <button class="suggestion-btn" data-query="What is Forza Football open timings?">🕒 Forza Football hours</button>
+                        <h4>Try asking</h4>
+                        <button class="suggestion-btn" data-query="Book me the cheapest football turf in Lucknow this Saturday 6-8pm">Book the cheapest football turf in Lucknow this Saturday 6–8pm</button>
+                        <button class="suggestion-btn" data-query="Same as last time">Same as last time</button>
+                        <button class="suggestion-btn" data-query="Kal subah 6 baje Lucknow mein football turf book kar do">Kal subah 6 baje football turf book kar do</button>
+                        <button class="suggestion-btn" data-query="Find a football turf in Lucknow under 600 INR/hr">Football turf in Lucknow under 600 INR</button>
+                        <button class="suggestion-btn" data-query="Where can I play Badminton in Lucknow?">Badminton courts in Lucknow</button>
+                        <button class="suggestion-btn" data-query="Show me the cheapest arena in Pune">Cheapest arena in Pune</button>
+                        <button class="suggestion-btn" data-query="Show me the best rated arenas in Pune">Best rated arenas in Pune</button>
+                        <button class="suggestion-btn" data-query="What is Forza Football open timings?">Forza Football hours</button>
+                        <button class="suggestion-btn" data-query="What is the refund policy if I cancel?">Refund &amp; cancellation policy</button>
+                        <button class="suggestion-btn" data-query="How does the 15 minute payment hold work?">How the payment hold works</button>
                     </div>
                 </div>
                 <div class="ai-chatbox">
                     <div class="chat-header">
                         <div class="chat-status">
                             <span class="pulse-indicator"></span>
-                            <span>AI Companion Online</span>
+                            <span>Assistant is online</span>
                         </div>
-                        <span class="chat-model-info">openai/gpt-oss-20b</span>
+                        <span class="chat-model-info">Real arena and booking data</span>
                     </div>
                     <div class="chat-messages" id="chat-messages-container">
                         <!-- Message Bubbles will be injected here -->
                         <div class="message assistant">
                             <div class="bubble">
-                                👋 Hey! I am your Arena Finder AI Assistant. I can recommend the best venues, check slot prices, or help you find sports activities nearby. I can also book for you when you're logged in — try: "Book me the cheapest football turf in Lucknow this Saturday 6–8pm". I remember what you asked about, so you can follow up with "cheaper ones?", "what about Pune?" or "same as last time". What are you looking to play today?
+    Tell me the game, city and budget — for example, "cheapest football turf in Lucknow this Saturday 6–8pm". If you are logged in, I can hold the slot for you. Follow-ups work too: "cheaper ones?" or "same as last time".
                             </div>
                             <span class="message-time">Just now</span>
                         </div>
                     </div>
                     <div class="chat-input-area">
-                        <input type="text" id="chat-input" placeholder="Ask me anything... (e.g. Find cheap football turfs in Lucknow)">
+                        <input type="text" id="chat-input" placeholder="Ask for a venue, a price, or a booking">
                         <button class="btn btn-primary" id="btn-chat-send">
-                            <i class="fa-solid fa-paper-plane"></i>
+                            <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4z"/></svg></span>
                         </button>
                     </div>
                 </div>
@@ -174,8 +183,8 @@
         <!-- Bookings Section -->
         <section id="bookings-section" class="app-section">
             <div class="section-header">
-                <h2><i class="fa-solid fa-receipt"></i> Your Booking History</h2>
-                <p class="section-desc">Track and manage all your scheduled sport sessions.</p>
+                <h2><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg></span> Your bookings</h2>
+                <p class="section-desc">Pay for a held slot, or cancel and see your refund before you confirm.</p>
             </div>
 
             <div class="bookings-card glass-panel">
@@ -183,25 +192,93 @@
                     <table class="bookings-table">
                         <thead>
                             <tr>
-                                <th>Booking ID</th>
-                                <th>Arena Name</th>
-                                <th>Date & Time</th>
+                                <th>Booking</th>
+                                <th>Arena</th>
+                                <th>Date and time</th>
                                 <th>Price</th>
                                 <th>Status</th>
+                                <th>Payment</th>
                                 <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody id="bookings-tbody">
                             <!-- Booking rows will be injected here -->
                             <tr class="empty-state-row">
-                                <td colspan="6">
+                                <td colspan="7">
                                     <div class="empty-state">
-                                        <i class="fa-solid fa-calendar-xmark"></i>
-                                        <p>Please login to view your booking history.</p>
+                                        <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4m-6 5 4 4m0-4-4 4"/></svg></span>
+                                        <p>Log in to see your bookings.</p>
                                     </div>
                                 </td>
                             </tr>
                         </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+
+        <!-- Owner Dashboard Section (slices 3-4) — nav link + this
+             section are only shown to ARENA_OWNER accounts. The API
+             enforces ownership server-side regardless. -->
+        <section id="owner-section" class="app-section">
+            <div class="section-header">
+                <h2><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V6M4 20h16M8 16l4-5 3 3 5-7"/></svg></span> Owner dashboard</h2>
+                <p class="section-desc">Your arenas, their bookings, and revenue from paid bookings.</p>
+            </div>
+
+            <div class="owner-stats">
+                <div class="owner-stat glass-panel">
+                    <span class="owner-stat-label">My arenas</span>
+                    <span class="owner-stat-value" id="owner-stat-arenas">—</span>
+                </div>
+                <div class="owner-stat glass-panel">
+                    <span class="owner-stat-label">Upcoming bookings</span>
+                    <span class="owner-stat-value" id="owner-stat-upcoming">—</span>
+                </div>
+                <div class="owner-stat glass-panel">
+                    <span class="owner-stat-label">Revenue (period)</span>
+                    <span class="owner-stat-value" id="owner-stat-revenue">—</span>
+                </div>
+                <div class="owner-stat glass-panel">
+                    <span class="owner-stat-label">Paid bookings</span>
+                    <span class="owner-stat-value" id="owner-stat-paid">—</span>
+                </div>
+            </div>
+
+            <div class="bookings-card glass-panel">
+                <div class="owner-card-head">
+                    <h3>My arenas</h3>
+                    <button class="btn btn-primary btn-sm" id="btn-add-arena" type="button">
+                        <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span> Add arena
+                    </button>
+                </div>
+                <div class="table-responsive">
+                    <table class="bookings-table">
+                        <thead>
+                            <tr><th>Name</th><th>City</th><th>Sport</th><th>Price/hr</th><th>Hours</th><th>Actions</th></tr>
+                        </thead>
+                        <tbody id="owner-arenas-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="bookings-card glass-panel">
+                <div class="owner-card-head">
+                    <h3>Bookings and revenue</h3>
+                    <div class="owner-range">
+                        <label>From <input type="date" id="owner-from"></label>
+                        <label>To <input type="date" id="owner-to"></label>
+                        <button class="btn btn-outline btn-sm" id="btn-owner-apply" type="button">Apply</button>
+                    </div>
+                </div>
+                <p class="section-desc" id="owner-revenue-detail"></p>
+                <div class="table-responsive">
+                    <table class="bookings-table">
+                        <thead>
+                            <tr><th>Date &amp; Time</th><th>Arena</th><th>Player</th><th>Amount</th><th>Status</th><th>Payment</th></tr>
+                        </thead>
+                        <tbody id="owner-bookings-tbody"></tbody>
                     </table>
                 </div>
             </div>
@@ -214,14 +291,14 @@
         <div class="modal-content glass-panel animated">
             <button class="modal-close" id="btn-close-filter-modal">&times;</button>
             <div class="modal-header">
-                <h3>Filter by</h3>
+                <h3>Filters</h3>
             </div>
             <div class="modal-body">
                 <div class="filter-group">
-                    <h4>Sort By</h4>
+                    <h4>Sort by</h4>
                     <label class="filter-option"><input type="radio" name="filter-sort" value=""> Default</label>
-                    <label class="filter-option"><input type="radio" name="filter-sort" value="price-asc"> Price: Low to High</label>
-                    <label class="filter-option"><input type="radio" name="filter-sort" value="price-desc"> Price: High to Low</label>
+                    <label class="filter-option"><input type="radio" name="filter-sort" value="price-asc"> Price, low to high</label>
+                    <label class="filter-option"><input type="radio" name="filter-sort" value="price-desc"> Price, high to low</label>
                     <label class="filter-option"><input type="radio" name="filter-sort" value="name-asc"> Name A–Z</label>
                     <!-- No Distance sort: we have no user location.
                          No Rating sort: there are no ratings. -->
@@ -243,8 +320,8 @@
                 </div>
             </div>
             <div class="filter-footer">
-                <button class="btn btn-outline" id="btn-clear-filters" type="button">Clear filters</button>
-                <button class="btn btn-primary" id="btn-apply-filters" type="button">Apply Filters</button>
+                <button class="btn btn-outline" id="btn-clear-filters" type="button">Clear</button>
+                <button class="btn btn-primary" id="btn-apply-filters" type="button">Show venues</button>
             </div>
         </div>
     </div>
@@ -259,23 +336,23 @@
             </div>
             <div class="modal-body">
                 <div class="arena-details-row">
-                    <span><i class="fa-solid fa-location-dot"></i> <span id="modal-arena-address">—</span></span>
-                    <span><i class="fa-solid fa-indian-rupee-sign"></i> <span id="modal-arena-price">—</span>/hour</span>
+                    <span><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11Z"/><circle cx="12" cy="10" r="2.6"/></svg></span> <span id="modal-arena-address">—</span></span>
+                    <span><span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10M7 8h10M7 4c6 0 8 2 8 4s-2 4-8 4l7 8"/></svg></span> <span id="modal-arena-price">—</span>/hour</span>
                 </div>
                 
                 <form id="booking-form" class="modal-form">
                     <div class="form-group">
-                        <label for="booking-date">Select Date</label>
+                        <label for="booking-date">Date</label>
                         <input type="date" id="booking-date" required>
                     </div>
                     <div class="form-group">
-                        <label>Select Time Slot</label>
+                        <label>Start time</label>
                         <div class="slots-grid" id="slots-container">
                             <!-- Slots will be injected dynamically -->
                         </div>
                     </div>
                     <div class="form-group">
-                        <label for="booking-duration">Duration (Hours)</label>
+                        <label for="booking-duration">How long</label>
                         <select id="booking-duration">
                             <option value="1">1 Hour</option>
                             <option value="2">2 Hours</option>
@@ -285,21 +362,21 @@
                     
                     <div class="price-summary glass-panel">
                         <div class="summary-line">
-                            <span>Base Rate:</span>
+                            <span>Hourly rate</span>
                             <span><span id="summary-base-rate">500</span> INR/hr</span>
                         </div>
                         <div class="summary-line">
-                            <span>Duration:</span>
+                            <span>Hours</span>
                             <span><span id="summary-duration">1</span> hour(s)</span>
                         </div>
                         <div class="summary-line total">
-                            <span>Total Price:</span>
+                            <span>Total</span>
                             <span><span id="summary-total-price">500</span> INR</span>
                         </div>
                     </div>
 
                     <button type="submit" class="btn btn-primary btn-full" id="btn-confirm-booking">
-                        <i class="fa-solid fa-credit-card"></i> Confirm Booking
+                        <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></span> Hold this slot and pay
                     </button>
                 </form>
             </div>
@@ -311,14 +388,14 @@
         <div class="modal-content glass-panel animated max-sm">
             <button class="modal-close" id="btn-close-login-modal">&times;</button>
             <div class="modal-header center">
-                <i class="fa-solid fa-circle-nodes logo-icon-large"></i>
-                <h3>Welcome Back</h3>
-                <p>Login to secure your favorite arena slots.</p>
+                <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/></svg></span>
+                <h3>Log in</h3>
+                <p>Log in to hold and pay for a slot.</p>
             </div>
             <div class="modal-body">
                 <form id="login-form" class="modal-form">
                     <div class="form-group">
-                        <label for="login-email">Email Address</label>
+                        <label for="login-email">Email</label>
                         <input type="email" id="login-email" placeholder="you@example.com" required value="player@arena.com">
                     </div>
                     <div class="form-group">
@@ -327,11 +404,11 @@
                     </div>
                     <p class="demo-hint">Demo account (seed data): player@arena.com / password123</p>
                     <button type="submit" class="btn btn-primary btn-full">
-                        <i class="fa-solid fa-arrow-right-to-bracket"></i> Login to Account
+                        <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/></svg></span> Log in
                     </button>
                 </form>
                 <div class="auth-switch">
-                    Don't have an account? <a href="#" id="link-to-register">Sign Up</a>
+                    New here? <a href="#" id="link-to-register">Create an account</a>
                 </div>
             </div>
         </div>
@@ -342,18 +419,18 @@
         <div class="modal-content glass-panel animated max-sm">
             <button class="modal-close" id="btn-close-register-modal">&times;</button>
             <div class="modal-header center">
-                <i class="fa-solid fa-circle-nodes logo-icon-large"></i>
-                <h3>Create Account</h3>
-                <p>Register as a Player or Arena Owner</p>
+                <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18"/></svg></span>
+                <h3>Create an account</h3>
+                <p>Book as a player, or list your own arena as an owner.</p>
             </div>
             <div class="modal-body">
                 <form id="register-form" class="modal-form">
                     <div class="form-group">
-                        <label for="register-name">Full Name</label>
+                        <label for="register-name">Name</label>
                         <input type="text" id="register-name" placeholder="John Doe" required>
                     </div>
                     <div class="form-group">
-                        <label for="register-email">Email Address</label>
+                        <label for="register-email">Email</label>
                         <input type="email" id="register-email" placeholder="you@example.com" required>
                     </div>
                     <div class="form-group">
@@ -361,28 +438,93 @@
                         <input type="password" id="register-password" placeholder="Min. 8 characters" required>
                     </div>
                     <div class="form-group">
-                        <label for="register-role">Account Type</label>
+                        <label for="register-role">I am here to</label>
                         <select id="register-role">
-                            <option value="PLAYER">Player (Book Arenas)</option>
-                            <option value="ARENA_OWNER">Owner (Host Arenas)</option>
+                            <option value="PLAYER">Play — book arenas</option>
+                            <option value="ARENA_OWNER">Own — list my arena</option>
                         </select>
                     </div>
                     <button type="submit" class="btn btn-primary btn-full">
-                        <i class="fa-solid fa-user-plus"></i> Register Account
+                        <span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="4"/><path d="M3 20c1-4 4-6 7-6s6 2 7 6M19 5v6M16 8h6"/></svg></span> Create account
                     </button>
                 </form>
                 <div class="auth-switch">
-                    Already have an account? <a href="#" id="link-to-login">Login</a>
+                    Already have an account? <a href="#" id="link-to-login">Log in</a>
                 </div>
             </div>
         </div>
     </div>
+
+
+    <!-- Arena Form Modal (owner create/edit, slice 3) -->
+    <div class="modal" id="arena-modal">
+        <div class="modal-content glass-panel animated">
+            <button class="modal-close" id="btn-close-arena-modal">&times;</button>
+            <div class="modal-header"><h3 id="arena-modal-title">Add arena</h3></div>
+            <div class="modal-body">
+                <form id="arena-form" class="modal-form">
+                    <div class="form-group"><label for="arena-name">Name</label>
+                        <input type="text" id="arena-name" required maxlength="100"></div>
+                    <div class="form-group"><label for="arena-address">Address</label>
+                        <input type="text" id="arena-address" required></div>
+                    <div class="form-group"><label for="arena-city">City</label>
+                        <input type="text" id="arena-city" required></div>
+                    <div class="form-group"><label for="arena-sport">Sport</label>
+                        <select id="arena-sport">
+                            <option value="FOOTBALL">Football</option>
+                            <option value="BADMINTON">Badminton</option>
+                            <option value="BOTH">Both</option>
+                        </select></div>
+                    <div class="form-group"><label for="arena-open">Opens</label>
+                        <input type="time" id="arena-open" required value="06:00"></div>
+                    <div class="form-group"><label for="arena-close">Closes</label>
+                        <input type="time" id="arena-close" required value="22:00"></div>
+                    <div class="form-group"><label for="arena-price">Price per hour (₹)</label>
+                        <input type="number" id="arena-price" required min="1" step="1"></div>
+                    <div class="form-group"><label for="arena-lat">Latitude</label>
+                        <input type="number" id="arena-lat" required step="any" min="-90" max="90"></div>
+                    <div class="form-group"><label for="arena-lng">Longitude</label>
+                        <input type="number" id="arena-lng" required step="any" min="-180" max="180"></div>
+                    <div class="form-group"><label for="arena-phone">Phone (optional)</label>
+                        <input type="text" id="arena-phone" maxlength="20"></div>
+                    <div class="form-group"><label for="arena-surface">Surface (optional)</label>
+                        <input type="text" id="arena-surface" maxlength="100"></div>
+                    <div class="form-group"><label for="arena-facilities">Facilities (optional, ; separated)</label>
+                        <input type="text" id="arena-facilities" maxlength="500"></div>
+                    <button type="submit" class="btn btn-primary btn-full" id="btn-arena-submit">Save arena</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- In-app confirmation (replaces native confirm()) -->
+    <div class="modal" id="confirm-modal" role="alertdialog" aria-modal="true"
+         aria-labelledby="confirm-title" aria-describedby="confirm-message">
+        <div class="modal-content glass-panel animated max-sm">
+            <div class="modal-header"><h3 id="confirm-title">Are you sure?</h3></div>
+            <div class="modal-body">
+                <p id="confirm-message" class="confirm-message"></p>
+                <div class="confirm-actions">
+                    <button type="button" class="btn btn-outline" id="btn-confirm-keep">Keep booking</button>
+                    <button type="button" class="btn btn-danger" id="btn-confirm-yes">Confirm</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <footer class="site-footer">
+        <span class="footer-mark">Arena Finder</span>
+        <p>Turfs and courts in Lucknow, Pune and Bangalore, booked by the hour. A held slot is yours for 15 minutes while you pay.</p>
+    </footer>
 
     <!-- Alert Banner / Notifications -->
     <div class="notification-container" id="notification-container">
         <!-- Toast alerts pop up here -->
     </div>
 
+    <!-- Razorpay Checkout (slice 2) — test-mode keys come from the
+         backend order response, never hardcoded here. -->
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
     <!-- App Script -->
     <script src="app.js"></script>
 </body>
