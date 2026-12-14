@@ -7,13 +7,18 @@ Find, compare and book real football turfs in Lucknow, Pune and Bangalore — wi
 ## Screenshots
 
 ## Landing Page
-<img width="1470" height="835" alt="Screenshot 2026-11-13 at 8 39 20 AM" src="https://github.com/user-attachments/assets/1b089e23-8ec0-4a90-85cc-b024008b1683" />
+<img width="1470" height="797" alt="Screenshot 2026-12-15 at 2 06 32 AM" src="https://github.com/user-attachments/assets/512fdcc0-b2e2-4178-bb5b-4b954816e8ba" />
+
 
 ## Turf Detail Page
-<img width="1463" height="773" alt="Screenshot 2026-11-13 at 8 39 40 AM" src="https://github.com/user-attachments/assets/c67b9b77-a2ff-414d-9a0e-6888ec1220e7" />
+<img width="711" height="661" alt="Screenshot 2026-12-15 at 2 07 14 AM" src="https://github.com/user-attachments/assets/8382ec43-51b7-42b0-b086-26b76458fd7b" />
+
+## Bookings 
+<img width="1101" height="739" alt="Screenshot 2026-12-15 at 2 08 02 AM" src="https://github.com/user-attachments/assets/e4a5aedc-dec7-4e0b-894e-f58b8e3ea1cb" />
 
 ## Ai Chat
-<img width="1468" height="769" alt="Screenshot 2026-11-13 at 8 40 38 AM" src="https://github.com/user-attachments/assets/0cfc2068-598e-46dd-982e-f4934f16bf8d" />
+<img width="1004" height="670" alt="Screenshot 2026-12-15 at 2 07 40 AM" src="https://github.com/user-attachments/assets/99249966-d32e-489e-b6e6-0f4e4f67e1d7" />
+
 
 ## Features
 
