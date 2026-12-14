@@ -23,6 +23,7 @@ services:
     image: postgres:16-alpine
     container_name: auth-db
     environment:
+      TZ: Asia/Kolkata
       POSTGRES_DB: auth_db
       POSTGRES_USER: auth_user
       # Dev defaults only — override in .env for anything real.
@@ -43,6 +44,7 @@ services:
     image: postgres:16-alpine
     container_name: arena-db
     environment:
+      TZ: Asia/Kolkata
       POSTGRES_DB: arena_db
       POSTGRES_USER: arena_user
       POSTGRES_PASSWORD: ${ARENA_DB_PASSWORD:-arena_pass_dev_only}
@@ -60,6 +62,7 @@ services:
     image: postgres:16-alpine
     container_name: booking-db
     environment:
+      TZ: Asia/Kolkata
       POSTGRES_DB: booking_db
       POSTGRES_USER: booking_user
       POSTGRES_PASSWORD: ${BOOKING_DB_PASSWORD:-booking_pass_dev_only}
@@ -86,6 +89,7 @@ services:
     ports:
       - "127.0.0.1:9092:9092"
     environment:
+      TZ: Asia/Kolkata
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
@@ -121,6 +125,7 @@ services:
     ports:
       - "127.0.0.1:8090:8080"
     environment:
+      TZ: Asia/Kolkata
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
     depends_on:
@@ -164,6 +169,7 @@ services:
     ports:
       - "127.0.0.1:8081:8081"
     environment:
+      TZ: Asia/Kolkata
       SERVER_PORT: 8081
       SPRING_DATASOURCE_URL: jdbc:postgresql://auth-db:5432/auth_db
       SPRING_DATASOURCE_USERNAME: auth_user
@@ -174,7 +180,7 @@ services:
       # the repo's placeholder secret and would have refused to start
       # (fail-fast) or signed with a different key.
       # Dev default below; override with a real secret in .env.
-      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-before-any-real-use-0123456789}
+      JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET in .env - generate with openssl rand -hex 32}"
       JWT_EXPIRATION_MS: 86400000   # 24 hours
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
     depends_on:
@@ -195,6 +201,7 @@ services:
     ports:
       - "127.0.0.1:8082:8082"
     environment:
+      TZ: Asia/Kolkata
       SERVER_PORT: 8082
       SPRING_DATASOURCE_URL: jdbc:postgresql://arena-db:5432/arena_db
       SPRING_DATASOURCE_USERNAME: arena_user
@@ -223,6 +230,7 @@ services:
     ports:
       - "127.0.0.1:8083:8083"
     environment:
+      TZ: Asia/Kolkata
       SERVER_PORT: 8083
       SPRING_DATASOURCE_URL: jdbc:postgresql://booking-db:5432/booking_db
       SPRING_DATASOURCE_USERNAME: booking_user
@@ -255,6 +263,7 @@ services:
     ports:
       - "127.0.0.1:8084:8084"
     environment:
+      TZ: Asia/Kolkata
       SERVER_PORT: 8084
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     depends_on:
@@ -275,6 +284,7 @@ services:
     ports:
       - "127.0.0.1:8085:8085"
     environment:
+      TZ: Asia/Kolkata
       SERVER_PORT: 8085
       ARENA_SERVICE_URL: http://arena-service:8082
       BOOKING_SERVICE_URL: http://booking-service:8083   # internal service-to-service URL (§13)
@@ -310,8 +320,9 @@ services:
     ports:
       - "8080:8080"   # ← this is the ONLY port your frontend/Postman talks to
     environment:
+      TZ: Asia/Kolkata
       SERVER_PORT: 8080
-      JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-before-any-real-use-0123456789}
+      JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET in .env - generate with openssl rand -hex 32}"
       AUTH_SERVICE_URL: http://auth-service:8081
       ARENA_SERVICE_URL: http://arena-service:8082
       BOOKING_SERVICE_URL: http://booking-service:8083

@@ -173,4 +173,21 @@ class RateLimitFilterTest {
         strict.filter(normal, chain).block();
         assertThat(normal.getResponse().getStatusCode()).isNull();
     }
+
+    @Test
+    @DisplayName("X-Forwarded-For honoured only from a trusted proxy; spoofing ignored otherwise")
+    void clientIp_trustedProxyOnly() {
+        RateLimitFilter trusting = new RateLimitFilter(300, 10, 10, 0.1667,
+                clock, registry, java.util.List.of("172.16.0.0/12"));
+        var viaCaddy = MockServerWebExchange.from(MockServerHttpRequest.post("/auth/login")
+                .remoteAddress(new InetSocketAddress("172.18.0.5", 12345))
+                .header("X-Forwarded-For", "203.0.113.9, 172.18.0.5").build());
+        assertThat(trusting.clientIp(viaCaddy)).isEqualTo("203.0.113.9");
+
+        var directSpoof = MockServerWebExchange.from(MockServerHttpRequest.post("/auth/login")
+                .remoteAddress(new InetSocketAddress("198.51.100.7", 12345))
+                .header("X-Forwarded-For", "203.0.113.9").build());
+        assertThat(trusting.clientIp(directSpoof)).isEqualTo("198.51.100.7");
+        assertThat(filter.clientIp(viaCaddy)).isEqualTo("172.18.0.5");
+    }
 }

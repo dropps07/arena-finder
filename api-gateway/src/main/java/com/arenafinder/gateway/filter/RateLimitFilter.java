@@ -50,6 +50,7 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
     private final int authCapacity;
     private final double authRefillPerSecond;
     private final Clock clock;
+    private final java.util.List<String> trustedProxies;
     private final Counter rejectedCounter;
     private final ConcurrentHashMap<String, TokenBucket> buckets = new ConcurrentHashMap<>();
 
@@ -59,9 +60,16 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
             @Value("${gateway.rate-limit.refill-per-second:10}") double refillPerSecond,
             @Value("${gateway.rate-limit.auth-capacity:10}") int authCapacity,
             @Value("${gateway.rate-limit.auth-refill-per-second:0.1667}") double authRefillPerSecond,
+            @Value("${gateway.rate-limit.trusted-proxies:}") String trustedProxies,
             MeterRegistry meterRegistry) {
         this(capacity, refillPerSecond, authCapacity, authRefillPerSecond,
-                Clock.systemUTC(), meterRegistry);
+                Clock.systemUTC(), meterRegistry, parseTrustedProxies(trustedProxies));
+    }
+
+    static java.util.List<String> parseTrustedProxies(String csv) {
+        if (csv == null || csv.isBlank()) return java.util.List.of();
+        return java.util.Arrays.stream(csv.split(","))
+                .map(String::trim).filter(v -> !v.isEmpty()).toList();
     }
 
     RateLimitFilter(int capacity, double refillPerSecond, Clock clock, MeterRegistry meterRegistry) {
@@ -70,6 +78,13 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
 
     RateLimitFilter(int capacity, double refillPerSecond, int authCapacity,
             double authRefillPerSecond, Clock clock, MeterRegistry meterRegistry) {
+        this(capacity, refillPerSecond, authCapacity, authRefillPerSecond,
+                clock, meterRegistry, java.util.List.of());
+    }
+
+    RateLimitFilter(int capacity, double refillPerSecond, int authCapacity,
+            double authRefillPerSecond, Clock clock, MeterRegistry meterRegistry,
+            java.util.List<String> trustedProxies) {
         if (capacity < 1 || refillPerSecond <= 0 || authCapacity < 1 || authRefillPerSecond <= 0) {
             throw new IllegalArgumentException(
                     "rate-limit capacity must be >= 1 and refill-per-second > 0");
@@ -79,6 +94,7 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
         this.authCapacity = authCapacity;
         this.authRefillPerSecond = authRefillPerSecond;
         this.clock = clock;
+        this.trustedProxies = trustedProxies;
         this.rejectedCounter = Counter.builder("arena.gateway.rate_limit.rejected")
                 .description("Requests rejected with 429 by the gateway rate limiter")
                 .register(meterRegistry);
@@ -92,7 +108,7 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
         }
 
         boolean authEndpoint = path.equals("/auth/login") || path.equals("/auth/register");
-        String key = authEndpoint ? "auth:" + ipKey(exchange) : rateLimitKey(exchange);
+        String key = authEndpoint ? "auth:" + clientIp(exchange) : rateLimitKey(exchange);
         int bucketCapacity = authEndpoint ? authCapacity : capacity;
         double bucketRefill = authEndpoint ? authRefillPerSecond : refillPerSecond;
         TokenBucket bucket = buckets.computeIfAbsent(key,
@@ -118,22 +134,69 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
                 .writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(body)));
     }
 
-    private static String ipKey(ServerWebExchange exchange) {
+    /**
+     * Real client IP. X-Forwarded-For is honoured ONLY when the
+     * direct peer is a configured trusted proxy (Caddy in prod);
+     * otherwise the header is attacker-controlled and ignored, so
+     * direct clients cannot spoof their way around per-IP limits.
+     * Behind Caddy without this, every user shared one login bucket.
+     */
+    String clientIp(ServerWebExchange exchange) {
         InetSocketAddress remote = exchange.getRequest().getRemoteAddress();
-        return remote != null && remote.getAddress() != null
+        String peer = remote != null && remote.getAddress() != null
                 ? remote.getAddress().getHostAddress() : "unknown";
+        if (!trustedProxies.isEmpty() && isTrusted(peer)) {
+            String forwarded = exchange.getRequest().getHeaders()
+                    .getFirst("X-Forwarded-For");
+            if (forwarded != null && !forwarded.isBlank()) {
+                return forwarded.split(",")[0].trim();
+            }
+        }
+        return peer;
     }
 
-    /** Authenticated: per user. Public: per IP. */
-    static String rateLimitKey(ServerWebExchange exchange) {
+    boolean isTrusted(String ip) {
+        for (String entry : trustedProxies) {
+            if (entry.equals(ip)) return true;
+            if (entry.contains("/") && cidrContains(entry, ip)) return true;
+        }
+        return false;
+    }
+
+    /** IPv4 CIDR check, e.g. 172.16.0.0/12 for the compose network. */
+    static boolean cidrContains(String cidr, String ip) {
+        try {
+            String[] parts = cidr.split("/");
+            int prefix = Integer.parseInt(parts[1]);
+            long network = ipv4ToLong(parts[0]);
+            long addr = ipv4ToLong(ip);
+            if (network < 0 || addr < 0 || prefix < 0 || prefix > 32) return false;
+            long mask = prefix == 0 ? 0 : (0xFFFFFFFFL << (32 - prefix)) & 0xFFFFFFFFL;
+            return (network & mask) == (addr & mask);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static long ipv4ToLong(String ip) {
+        String[] octets = ip.split("\\.");
+        if (octets.length != 4) return -1;
+        long value = 0;
+        for (String octet : octets) {
+            int n = Integer.parseInt(octet);
+            if (n < 0 || n > 255) return -1;
+            value = (value << 8) | n;
+        }
+        return value;
+    }
+
+    /** Authenticated: per user. Public: per client IP. */
+    String rateLimitKey(ServerWebExchange exchange) {
         String userId = exchange.getRequest().getHeaders().getFirst("X-User-Id");
         if (userId != null && !userId.isBlank()) {
             return "user:" + userId;
         }
-        InetSocketAddress remote = exchange.getRequest().getRemoteAddress();
-        return "ip:" + (remote != null && remote.getAddress() != null
-                ? remote.getAddress().getHostAddress()
-                : "unknown");
+        return "ip:" + clientIp(exchange);
     }
 
     /**

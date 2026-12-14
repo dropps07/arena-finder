@@ -41,6 +41,7 @@ public class JwtUtil {
      */
     static final Set<String> FORBIDDEN_SECRETS = Set.of(
             "local-dev-secret-must-be-at-least-32-characters-long",
+            "dev-only-secret-change-me-before-any-real-use-0123456789",
             "dev-secret-change-me-in-production",
             "change-me",
             "secret");

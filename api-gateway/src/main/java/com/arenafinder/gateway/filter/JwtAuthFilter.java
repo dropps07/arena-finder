@@ -62,6 +62,7 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
 
     static final Set<String> FORBIDDEN_SECRETS = Set.of(
             "local-dev-secret-must-be-at-least-32-characters-long",
+            "dev-only-secret-change-me-before-any-real-use-0123456789",
             "dev-secret-change-me-in-production",
             "change-me",
             "secret");
@@ -128,6 +129,9 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         String path = exchange.getRequest().getPath().toString();
         log.debug("Gateway filter — path: {}", path);
 
+        boolean optionalAuth = "POST".equalsIgnoreCase(
+                exchange.getRequest().getMethod().name())
+                && path.equals("/ai/chat");
         if (isPublicRoute(exchange)) {
             log.debug("Public route — passing through");
             // Still strip client-supplied identity headers: a public
@@ -149,6 +153,11 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
         String token = bearer ? authHeader.substring(7)
                 : (cookie != null ? cookie.getValue() : null);
         if (token == null || token.isBlank()) {
+            if (optionalAuth) {
+                // Logged-out chat: describe, never book. Identity
+                // headers stripped so they cannot be spoofed.
+                return chain.filter(stripIdentity(exchange));
+            }
             exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
             return exchange.getResponse().setComplete();
         }
@@ -183,9 +192,23 @@ public class JwtAuthFilter implements GlobalFilter, Ordered {
             return chain.filter(modifiedExchange);
 
         } catch (JwtException e) {
+            if (optionalAuth) {
+                // Expired/invalid cookie: chat as logged-out rather
+                // than a dead 401; booking still needs a valid token.
+                return chain.filter(stripIdentity(exchange));
+            }
             exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
             return exchange.getResponse().setComplete();
         }
+    }
+
+    private static ServerWebExchange stripIdentity(ServerWebExchange exchange) {
+        return exchange.mutate()
+                .request(r -> r.headers(headers -> {
+                    headers.remove("X-User-Id");
+                    headers.remove("X-User-Role");
+                }))
+                .build();
     }
 
     @Override

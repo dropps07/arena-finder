@@ -253,4 +253,43 @@ class JwtAuthFilterTest {
         org.mockito.Mockito.when(chain.filter(any()))
                 .thenReturn(Mono.empty());
     }
+
+    @Test
+    @DisplayName("POST /ai/chat without a token passes as anonymous, identity stripped")
+    void filter_aiChatAnonymous_passesStripped() {
+        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        whenChain(chain);
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/ai/chat")
+                        .header("X-User-Id", "999").build());
+        filter.filter(exchange, chain).block();
+        ArgumentCaptor<ServerWebExchange> captor = ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(captor.capture());
+        assertThat(captor.getValue().getRequest().getHeaders().getFirst("X-User-Id")).isNull();
+    }
+
+    @Test
+    @DisplayName("POST /ai/chat with a valid token carries the verified identity")
+    void filter_aiChatAuthenticated_setsIdentity() {
+        GatewayFilterChain chain = mock(GatewayFilterChain.class);
+        whenChain(chain);
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/ai/chat")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + validToken(7L, "PLAYER"))
+                        .build());
+        filter.filter(exchange, chain).block();
+        ArgumentCaptor<ServerWebExchange> captor = ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(captor.capture());
+        assertThat(captor.getValue().getRequest().getHeaders().getFirst("X-User-Id"))
+                .isEqualTo("7");
+    }
+
+    @Test
+    @DisplayName("The old public compose fallback secret is forbidden")
+    void requireStrongSecret_oldComposeFallback_forbidden() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                JwtAuthFilter.requireStrongSecret(
+                        "dev-only-secret-change-me-before-any-real-use-0123456789"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

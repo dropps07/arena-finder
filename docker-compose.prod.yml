@@ -52,7 +52,10 @@ services:
   api-gateway:
     <<: *prod
     ports: !override []
-    environment: *jvm
+    # Caddy is the only ingress and sits on the compose network
+    # (172.16.0.0/12); trust its X-Forwarded-For so login rate
+    # limits are per real client IP, not one shared bucket.
+    environment: { <<: *jvm, TRUSTED_PROXIES: "172.16.0.0/12" }
   frontend:
     <<: *prod
     ports: !override []
@@ -65,7 +68,7 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      DOMAIN: ${DOMAIN:?set DOMAIN in .env, e.g. arena.example.com}
+      DOMAIN: "${DOMAIN:?set DOMAIN in .env e.g. arena.example.com}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
