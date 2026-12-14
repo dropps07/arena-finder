@@ -30,7 +30,7 @@ services:
       # them except editing the file.)
       POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:-auth_pass_dev_only}
     ports:
-      - "5433:5432"   # host:container — 5433 so it doesn't clash with a local postgres
+      - "127.0.0.1:5433:5432"   # host:container — 5433 so it doesn't clash with a local postgres
     volumes:
       - auth-db-data:/var/lib/postgresql/data   # data survives container restarts
     healthcheck:
@@ -47,7 +47,7 @@ services:
       POSTGRES_USER: arena_user
       POSTGRES_PASSWORD: ${ARENA_DB_PASSWORD:-arena_pass_dev_only}
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     volumes:
       - arena-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -64,7 +64,7 @@ services:
       POSTGRES_USER: booking_user
       POSTGRES_PASSWORD: ${BOOKING_DB_PASSWORD:-booking_pass_dev_only}
     ports:
-      - "5435:5432"
+      - "127.0.0.1:5435:5432"
     volumes:
       - booking-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -84,7 +84,7 @@ services:
     image: confluentinc/cp-kafka:7.6.0
     container_name: kafka
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -119,13 +119,34 @@ services:
     image: provectuslabs/kafka-ui:v0.7.2
     container_name: kafka-ui
     ports:
-      - "8090:8080"
+      - "127.0.0.1:8090:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
     depends_on:
       kafka:
         condition: service_healthy
+
+  # ─────────────────────────────────────────────────
+  #  REDIS — cache for arena search (arena-service).
+  #  Optional by design: if Redis is down, arena-service logs a
+  #  warning and serves from Postgres (see CacheConfig). That is
+  #  why arena-service depends_on it with service_started, NOT
+  #  service_healthy — a sick cache must not block the stack.
+  # ─────────────────────────────────────────────────
+
+  redis:
+    image: redis:7-alpine
+    container_name: arena-redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   # ─────────────────────────────────────────────────
   #  SPRING BOOT SERVICES
@@ -141,7 +162,7 @@ services:
       dockerfile: auth-service/Dockerfile
     container_name: auth-service
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     environment:
       SERVER_PORT: 8081
       SPRING_DATASOURCE_URL: jdbc:postgresql://auth-db:5432/auth_db
@@ -155,6 +176,7 @@ services:
       # Dev default below; override with a real secret in .env.
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-before-any-real-use-0123456789}
       JWT_EXPIRATION_MS: 86400000   # 24 hours
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
     depends_on:
       auth-db:
         condition: service_healthy
@@ -171,15 +193,21 @@ services:
       dockerfile: arena-service/Dockerfile
     container_name: arena-service
     ports:
-      - "8082:8082"
+      - "127.0.0.1:8082:8082"
     environment:
       SERVER_PORT: 8082
       SPRING_DATASOURCE_URL: jdbc:postgresql://arena-db:5432/arena_db
       SPRING_DATASOURCE_USERNAME: arena_user
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      BOOKING_SERVICE_URL: http://booking-service:8083   # delete guard (slice 3)
+      # SPRING_CACHE_TYPE: none   # uncomment to disable the cache
       SPRING_DATASOURCE_PASSWORD: ${ARENA_DB_PASSWORD:-arena_pass_dev_only}
     depends_on:
       arena-db:
         condition: service_healthy
+      redis:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8082/actuator/health || exit 1"]
       interval: 15s
@@ -193,7 +221,7 @@ services:
       dockerfile: booking-service/Dockerfile
     container_name: booking-service
     ports:
-      - "8083:8083"
+      - "127.0.0.1:8083:8083"
     environment:
       SERVER_PORT: 8083
       SPRING_DATASOURCE_URL: jdbc:postgresql://booking-db:5432/booking_db
@@ -201,6 +229,12 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${BOOKING_DB_PASSWORD:-booking_pass_dev_only}
       ARENA_SERVICE_URL: http://arena-service:8082   # internal service-to-service URL
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      # Razorpay test-mode keys (slice 1) — empty by default; the
+      # service fails fast at startup until real test keys are set in
+      # .env (see .env.example). Never commit real keys.
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
     depends_on:
       booking-db:
         condition: service_healthy
@@ -219,7 +253,7 @@ services:
       dockerfile: notification-service/Dockerfile
     container_name: notification-service
     ports:
-      - "8084:8084"
+      - "127.0.0.1:8084:8084"
     environment:
       SERVER_PORT: 8084
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
@@ -239,7 +273,7 @@ services:
       dockerfile: ai-service/Dockerfile
     container_name: ai-service
     ports:
-      - "8085:8085"
+      - "127.0.0.1:8085:8085"
     environment:
       SERVER_PORT: 8085
       ARENA_SERVICE_URL: http://arena-service:8082
@@ -252,11 +286,15 @@ services:
       # .env never reached the container and the service always used
       # its built-in default (llama-3.1-8b-instant, retired 2026-08-16).
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
     depends_on:
       arena-service:
         condition: service_healthy
       booking-service:
         condition: service_healthy
+      redis:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8085/actuator/health || exit 1"]
       interval: 15s
@@ -278,6 +316,9 @@ services:
       ARENA_SERVICE_URL: http://arena-service:8082
       BOOKING_SERVICE_URL: http://booking-service:8083
       AI_SERVICE_URL: http://ai-service:8085
+      RATE_LIMIT_CAPACITY: ${RATE_LIMIT_CAPACITY:-300}
+      RATE_LIMIT_REFILL_PER_SECOND: ${RATE_LIMIT_REFILL_PER_SECOND:-10}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     depends_on:
       auth-service:
         condition: service_healthy
@@ -319,3 +360,4 @@ volumes:
   arena-db-data:
   booking-db-data:
   kafka-data:
+  redis-data:

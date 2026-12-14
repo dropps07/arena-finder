@@ -1,0 +1,79 @@
+# Production override for a single free VM (Oracle Cloud Always Free).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Only Caddy publishes ports (80/443). Everything else stays on the
+# compose network or localhost. Requires Compose >= 2.24 for !override.
+# Set in .env: DOMAIN, CORS_ALLOWED_ORIGINS=https://<domain>,
+# AUTH_COOKIE_SECURE=true, strong JWT_SECRET + DB passwords,
+# RAZORPAY_KEY_ID/SECRET (test mode), RAZORPAY_WEBHOOK_SECRET.
+
+x-prod: &prod
+  restart: unless-stopped
+
+x-jvm: &jvm
+  JAVA_TOOL_OPTIONS: "-Xmx384m -XX:MaxMetaspaceSize=192m"
+
+services:
+  auth-db:    { <<: *prod, ports: !override [] }
+  arena-db:   { <<: *prod, ports: !override [] }
+  booking-db: { <<: *prod, ports: !override [] }
+  kafka:
+    <<: *prod
+    ports: !override []
+    environment:
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
+  kafka-ui:
+    profiles: ["debug"]   # never runs in prod unless explicitly asked
+  redis:
+    <<: *prod
+    ports: !override []
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+
+  auth-service:
+    <<: *prod
+    ports: !override []
+    environment: { <<: *jvm, AUTH_COOKIE_SECURE: "true" }
+  arena-service:
+    <<: *prod
+    ports: !override []
+    environment: *jvm
+  booking-service:
+    <<: *prod
+    ports: !override []
+    environment: *jvm
+  notification-service:
+    <<: *prod
+    ports: !override []
+    environment: *jvm
+  ai-service:
+    <<: *prod
+    ports: !override []
+    environment: *jvm
+  api-gateway:
+    <<: *prod
+    ports: !override []
+    environment: *jvm
+  frontend:
+    <<: *prod
+    ports: !override []
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: arena-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env, e.g. arena.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - frontend
+      - api-gateway
+
+volumes:
+  caddy-data:
+  caddy-config:

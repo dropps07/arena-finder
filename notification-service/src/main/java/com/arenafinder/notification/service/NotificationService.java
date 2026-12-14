@@ -42,8 +42,34 @@ public class NotificationService {
     public String handleBookingCreated(String payload) {
         try {
             JsonNode event = objectMapper.readTree(payload);
-            if (!"BOOKING_CREATED".equals(event.path("event").asText())) {
-                log.debug("Ignoring non-booking event: {}", event.path("event").asText());
+            String type = event.path("event").asText();
+            if ("PAYMENT_SUCCEEDED".equals(type) || "PAYMENT_FAILED".equals(type)
+                    || "PAYMENT_REFUNDED".equals(type) || "BOOKING_CANCELLED".equals(type)) {
+                String summary = switch (type) {
+                    case "PAYMENT_SUCCEEDED" -> "Payment succeeded — booking #%d, payment %s, %.2f INR"
+                            .formatted(event.path("bookingId").asLong(),
+                                    event.path("razorpayPaymentId").asText(),
+                                    event.path("totalPrice").asDouble());
+                    case "PAYMENT_FAILED" -> "Payment failed — booking #%d, payment %s (hold kept until expiry)"
+                            .formatted(event.path("bookingId").asLong(),
+                                    event.path("razorpayPaymentId").asText());
+                    case "PAYMENT_REFUNDED" -> "Refund issued — booking #%d, payment %s, %.2f INR refunded"
+                            .formatted(event.path("bookingId").asLong(),
+                                    event.path("razorpayPaymentId").asText(),
+                                    event.path("refundAmountPaise").asLong() / 100.0);
+                    default -> "Booking #%d cancelled — arena %d, user %d, %s %s–%s"
+                            .formatted(event.path("bookingId").asLong(),
+                                    event.path("arenaId").asLong(),
+                                    event.path("userId").asLong(),
+                                    event.path("date").asText(),
+                                    event.path("startTime").asText(),
+                                    event.path("endTime").asText());
+                };
+                log.info("NOTIFY: {}", summary);
+                return summary;
+            }
+            if (!"BOOKING_CREATED".equals(type)) {
+                log.debug("Ignoring non-booking event: {}", type);
                 return null;
             }
             String summary = "Booking #%d confirmed — arena %d, user %d, %s %s–%s, %.2f INR".formatted(

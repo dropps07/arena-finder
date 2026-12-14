@@ -40,4 +40,25 @@ class NotificationServiceTest {
         assertThat(service.handleBookingCreated("this is not json")).isNull();
         assertThat(service.handleBookingCreated("")).isNull();
     }
+
+    @Test
+    @DisplayName("PAYMENT_SUCCEEDED / REFUNDED / BOOKING_CANCELLED produce summaries")
+    void handlePaymentEvents_summaries() {
+        String base = "\"bookingId\":7,\"arenaId\":1,\"userId\":5,"
+                + "\"date\":\"2026-12-20\",\"startTime\":\"10:00\","
+                + "\"endTime\":\"12:00\",\"totalPrice\":1000.0,"
+                + "\"razorpayPaymentId\":\"pay_XYZ\"";
+        assertThat(service.handleBookingCreated(
+                "{" + base + ",\"event\":\"PAYMENT_SUCCEEDED\"}"))
+                .contains("Payment succeeded").contains("pay_XYZ");
+        assertThat(service.handleBookingCreated(
+                "{" + base + ",\"event\":\"PAYMENT_REFUNDED\",\"refundAmountPaise\":50000}"))
+                .contains("Refund issued").contains("500.00");
+        assertThat(service.handleBookingCreated(
+                "{" + base + ",\"event\":\"BOOKING_CANCELLED\"}"))
+                .contains("cancelled");
+        assertThat(service.handleBookingCreated(
+                "{" + base + ",\"event\":\"PAYMENT_FAILED\"}"))
+                .contains("Payment failed");
+    }
 }

@@ -31,4 +31,4 @@ management:
 
 logging:
   level:
-    com.arenafinder: DEBUG
+    com.arenafinder: ${LOG_LEVEL:INFO}
