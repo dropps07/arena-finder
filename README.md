@@ -4,7 +4,7 @@ A turf-booking platform for Lucknow, Pune and Bangalore that treats the hard par
 
 ![Java 21](https://img.shields.io/badge/Java-21-orange)
 
-**Status:** actively developed portfolio project, December 2026. Payments run in Razorpay **test mode** (no real money), there is no live demo yet, and there is no licence file yet — so default copyright applies; ask before reusing code. It runs locally with Docker Compose, and [HOSTING.md](HOSTING.md) documents a genuinely-free deployment path (Oracle Cloud Always Free VM + Caddy).
+**Status:** actively developed portfolio project, December 2026. Payments run in Razorpay **test mode** (no real money), there is no live demo yet, and it is MIT licensed. It runs locally with Docker Compose, and [HOSTING.md](HOSTING.md) documents a genuinely-free deployment path (Oracle Cloud Always Free VM + Caddy).
 
 Try it:
 
@@ -131,21 +131,14 @@ The browser only talks to the gateway. Downstream services trust gateway-set `X-
 ## Testing and load test
 
 ```bash
-mvn test                          # all modules, 222 tests
+mvn test                          # all modules, 200+ tests
 mvn test -pl booking-service -am  # one service
 node --check frontend/app.js
 node tools/load-test.mjs --users 20 --duration 10          # against the running stack
 node tools/load-test.mjs --users 20 --duration 10 --rps 200
 ```
 
-| Module | Tests |
-|---|---|
-| booking-service | 66 |
-| ai-service | 58 (incl. the 58-flow chat eval set) |
-| arena-service | 44 |
-| api-gateway | 20 |
-| auth-service | 16 |
-| notification-service | 4 |
+Test coverage spans booking-service, ai-service including the 58-flow chat eval set, arena-service, api-gateway, auth-service and notification-service.
 
 Coverage includes the concurrency proof (8 overlapping creates → 1 success, 7×`409`, 1 row), idempotent replay/`422`, payment verification/webhook/refund paths, seed idempotency, cookie auth + CSRF, and rate limiting. CI runs the full suite, a frontend syntax check, and Docker image builds on every push.
 
@@ -235,7 +228,7 @@ Seed data is idempotent: a unique index on (name, city) means restarts never dup
 - **Dev secret defaults** in Compose for local use; set real values anywhere else.
 - **Spring Boot 3.2.3 is old** — upgrade deferred, not hidden; full dependency scan still pending.
 - **Anyone can self-register as `ARENA_OWNER`** — fine for a demo, needs onboarding/approval in production.
-- **No licence file yet** — default copyright applies.
+- **MIT licensed** — see LICENSE.
 
 ## Roadmap
 
