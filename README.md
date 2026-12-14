@@ -4,7 +4,7 @@ A turf-booking platform for Lucknow, Pune and Bangalore that treats the hard par
 
 ![Java 21](https://img.shields.io/badge/Java-21-orange)
 
-**Status:** actively developed portfolio project, December 2026. Payments run in Razorpay **test mode** (no real money), there is no live demo yet, and there is no licence file yet so default copyright applies; ask before reusing code. It runs locally with Docker Compose, and [HOSTING.md](HOSTING.md) documents a genuinely-free deployment path (Oracle Cloud Always Free VM + Caddy).
+**Status:** actively developed portfolio project, December 2026. Payments run in Razorpay **test mode** (no real money), there is no live demo yet, and there is no licence file yet — so default copyright applies; ask before reusing code. It runs locally with Docker Compose, and [HOSTING.md](HOSTING.md) documents a genuinely-free deployment path (Oracle Cloud Always Free VM + Caddy).
 
 Try it:
 
@@ -96,7 +96,7 @@ Seed accounts: `player@arena.com` / `password123` and `owner@arena.com` / `passw
 | Cache / sessions | Redis (arena search cache, AI session state, graceful fallback) |
 | Messaging | Kafka (booking/payment events → notification service) |
 | Payments | Razorpay test mode: Checkout.js, server-side verification, webhooks |
-| AI | Deterministic intent/slot engine; Groq (`openai/gpt-oss-20b`) optional, never on the booking/policy path |
+| AI | Deterministic intent/slot engine; Groq (`openai/gpt-oss-20b`) phrases search replies only, never booking/policy |
 | Frontend | Plain HTML/CSS/JavaScript, no build step |
 | Infra | Docker Compose, Maven, Actuator metrics, GitHub Actions CI |
 
@@ -131,7 +131,7 @@ The browser only talks to the gateway. Downstream services trust gateway-set `X-
 ## Testing and load test
 
 ```bash
-mvn test                          # all modules, 208 tests
+mvn test                          # all modules, 222 tests
 mvn test -pl booking-service -am  # one service
 node --check frontend/app.js
 node tools/load-test.mjs --users 20 --duration 10          # against the running stack
