@@ -2,6 +2,7 @@ package com.arenafinder.auth.dto;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -34,10 +35,11 @@ public class AuthDTOs {
 
         @NotBlank(message = "Email is required")
         @Email(message = "Must be a valid email address")
+        @Size(max = 254, message = "Email must be at most 254 characters")
         private String email;
 
         @NotBlank(message = "Password is required")
-        @Size(min = 6, message = "Password must be at least 6 characters")
+        @Size(min = 6, max = 72, message = "Password must be 6 to 72 characters")
         private String password;
     }
 
@@ -53,13 +55,16 @@ public class AuthDTOs {
 
         @NotBlank(message = "Email is required")
         @Email(message = "Must be a valid email address")
+        @Size(max = 254, message = "Email must be at most 254 characters")
         private String email;
 
         @NotBlank(message = "Password is required")
-        @Size(min = 6, message = "Password must be at least 6 characters")
+        @Size(min = 6, max = 72, message = "Password must be 6 to 72 characters")
         private String password;
 
-        // Role defaults to PLAYER if not provided — most users are players
+        // Role defaults to PLAYER. Self-registering as ARENA_OWNER is a
+        // known product choice (owner dashboard demo), not an admin role.
+        @Pattern(regexp = "PLAYER|ARENA_OWNER", message = "Role must be PLAYER or ARENA_OWNER")
         private String role = "PLAYER";
     }
 

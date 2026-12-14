@@ -32,11 +32,11 @@ spring:
     hibernate:
       ddl-auto: update
     # Log the SQL queries Spring generates — useful while learning
-    show-sql: true
+    show-sql: ${SHOW_SQL:false}
     defer-datasource-initialization: true
     properties:
       hibernate:
-        format_sql: true
+        format_sql: false
         dialect: org.hibernate.dialect.PostgreSQLDialect
 
   # Seed data — runs data.sql on startup if present
@@ -61,7 +61,7 @@ management:
         include: health,info
   endpoint:
     health:
-      show-details: when-authorized
+      show-details: never
 
 # OpenAPI / Swagger UI configuration
 springdoc:
@@ -74,6 +74,13 @@ springdoc:
 # Logging
 logging:
   level:
-    com.arenafinder: DEBUG      # our code — verbose in dev
+    com.arenafinder: ${LOG_LEVEL:INFO}      # our code — verbose in dev
     org.springframework: INFO   # Spring framework — normal
-    org.hibernate.SQL: DEBUG    # show SQL queries
+    org.hibernate.SQL: WARN    # show SQL queries
+
+# Browser session cookie. Secure=false only for local http; set
+# AUTH_COOKIE_SECURE=true behind https in any deployment.
+auth:
+  cookie:
+    secure: ${AUTH_COOKIE_SECURE:false}
+    same-site: ${AUTH_COOKIE_SAME_SITE:Lax}

@@ -1,6 +1,11 @@
 package com.arenafinder.auth.controller;
 
+import java.time.Duration;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -50,6 +55,18 @@ public class AuthController {
 
     private final AuthService authService;
 
+    @Value("${auth.cookie.secure:false}")
+    private boolean cookieSecure;
+
+    @Value("${auth.cookie.same-site:Lax}")
+    private String cookieSameSite;
+
+    private ResponseCookie authCookie(String token, long expiresInMs) {
+        return ResponseCookie.from("af_token", token)
+                .httpOnly(true).secure(cookieSecure).sameSite(cookieSameSite)
+                .path("/").maxAge(Duration.ofMillis(expiresInMs)).build();
+    }
+
     /**
      * POST /auth/login
      *
@@ -62,7 +79,10 @@ public class AuthController {
     @Operation(summary = "Login with email and password", description = "Returns a JWT on success")
     public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         LoginResponse response = authService.login(request);
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.SET_COOKIE,
+                        authCookie(response.getToken(), response.getExpiresIn()).toString())
+                .body(response);
     }
 
     /**
@@ -74,7 +94,20 @@ public class AuthController {
     @Operation(summary = "Register a new user account")
     public ResponseEntity<LoginResponse> register(@Valid @RequestBody RegisterRequest request) {
         LoginResponse response = authService.register(request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .header(HttpHeaders.SET_COOKIE,
+                        authCookie(response.getToken(), response.getExpiresIn()).toString())
+                .body(response);
+    }
+
+    @PostMapping("/logout")
+    @Operation(summary = "Clear the auth cookie")
+    public ResponseEntity<Void> logout() {
+        ResponseCookie cleared = ResponseCookie.from("af_token", "")
+                .httpOnly(true).secure(cookieSecure).sameSite(cookieSameSite)
+                .path("/").maxAge(Duration.ZERO).build();
+        return ResponseEntity.noContent()
+                .header(HttpHeaders.SET_COOKIE, cleared.toString()).build();
     }
 
     /**
@@ -88,12 +121,14 @@ public class AuthController {
     @GetMapping("/validate")
     @Operation(summary = "Validate a JWT token", description = "Used by the API Gateway")
     public ResponseEntity<ValidateResponse> validate(
-            @RequestHeader("Authorization") String authHeader) {
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @org.springframework.web.bind.annotation.CookieValue(
+                    value = "af_token", required = false) String cookieToken) {
 
         // "Bearer eyJhbGci..." → "eyJhbGci..."
-        String token = authHeader.startsWith("Bearer ")
+        String token = authHeader != null && authHeader.startsWith("Bearer ")
                 ? authHeader.substring(7)
-                : authHeader;
+                : cookieToken;
 
         ValidateResponse response = authService.validate(token);
         return ResponseEntity.ok(response);
